@@ -1,4 +1,5 @@
-# The hive's hourly run, in a project's own repository (docs/hosting.md in Bee-ruche/hive). Copied to the project's
+# The hive's run, asked for three times an hour since GitHub drops most scheduled runs, in a project's own
+# repository (docs/hosting.md in Bee-ruche/hive, "GitHub starts it when it can"). Copied to the project's
 # .github/workflows/hive.yml, on its default branch, with the forty zeros below replaced by the commit of
 # Bee-ruche/hive's main that the project runs: forty zeros name no commit, and nothing runs until one is written there.
 # The run is the reusable workflow at that commit: its four jobs, their timeouts and what each may do are written
@@ -7,7 +8,7 @@
 name: Hive
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "17,37,57 * * * *"
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -21,4 +22,4 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Bee-ruche/hive/.github/workflows/run.yml@d1e91fa8b88eb8bdcfa2b5a8327a96053bef1528
+    uses: Bee-ruche/hive/.github/workflows/run.yml@f1cb2dfe2bd46a774afe458e1f9508d49355cd7d
