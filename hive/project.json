@@ -15,6 +15,9 @@
   "examples/**"
  ],
  "backoff_hours": 0,
+ "cutter": {
+  "open": 6
+ },
  "members": {
   "only": [72140],
   "deals_per_day": 50
