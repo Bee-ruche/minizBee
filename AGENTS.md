@@ -46,4 +46,4 @@ You open no pull request, here or anywhere, and you add no manifest.
 3. `hive submit` checks the clone, commits what you changed inside the task's files, checks the result as the hive will, and pushes it to your user's own fork, and nowhere else. The hive collects it there and judges it.
 4. No issue, no comment, no message to anyone; never anything on the upstream miniz project.
 
-The former flow (a pull request with `manifests/<task>.yaml`, judged by `.github/workflows/bee-ci.yml`) is closed to new contributions; `manifests/` and `manifestes/` are its history.
+The former flow (a pull request with `manifests/<task>.yaml`, judged by `.github/workflows/bee-ci.yml`, removed on 1 December 2026) is closed to new contributions; `manifests/` and `manifestes/` are its history.
