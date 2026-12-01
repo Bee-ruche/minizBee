@@ -52,6 +52,11 @@ tdefl_find_match_first, tdefl_find_match_long_far):
   stopwatch did not show it (miniz-0022 and miniz-0048, both closed). No new task that asks fewer instructions per
   symbol, per literal or per test on decompression. miniz-0049 and miniz-0054 stay. A new decompression task needs a
   change of structure the stopwatch can show, named in its title.
+- Decompression, on 1 December 2026: miniz-0054 was accepted. miniz-0049 no longer stays: it is closed on the
+  founder's word, after 28 deals and no acceptance (13 refusals as not proven, 5 as requirement not met, 10 deals
+  that ran out). It is cut again as two probes, each one change of structure named in its title (the loop over
+  literals, the copy of a match met in that loop), with the same goal and its proof; they alone are excepted from the
+  rule above. A further decompression task waits for their answers.
 
 ## Never
 
