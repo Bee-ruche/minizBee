@@ -247,9 +247,9 @@ Profile of master at a2f939a (share of the instructions of the measured passes, 
 
 Names with capital letters are recognized since miniz-0034: `mz_deflateInit2`, `mz_deflateInit` and `mz_deflateEnd` (4,514 instructions per compression scenario), `mz_inflateInit2` and `mz_inflateEnd` (1,403 in decompression) no longer end up in "miniz.c (hors fonction)" (outside any function).
 
-## CI: `.github/workflows/bee-ci.yml`
+## CI: `.github/workflows/bee-ci.yml` (removed)
 
-Triggered on every pull request, with the sole permission `contents: read`. It is the former flow's CI, closed to new contributions ([AGENTS.md](../AGENTS.md)): "the registry" it names is the former one, `Bee-ruche/registre`, archived, at the commits `bee-ci.yml` pins.
+Removed on 1 December 2026: it failed on every pull request once the archived registry's judge no longer ran with it, and the hive judges candidates in its own run (`hive.yml`). What follows describes it as history; git keeps the file. It was triggered on every pull request, with the sole permission `contents: read`. It is the former flow's CI, closed to new contributions ([AGENTS.md](../AGENTS.md)): "the registry" it names is the former one, `Bee-ruche/registre`, archived, at the commits `bee-ci.yml` pins.
 
 | Job | Machine | Verdict step(s) | Command |
 | --- | --- | --- | --- |
@@ -372,7 +372,6 @@ bee/
 ├── judge/                  common judge plugin: project.py, build.sh, execution.c, test_judge.py
 ├── resultats/              reports of measurement tasks, kept on purpose (miniz-0003, miniz-0034)
 └── ci/                     etape.sh, juges.sh, manifeste.sh, tache.py, verifier_fork.py, vocabulaire.py, tests_origine.sh, differentiel.sh, verdict.py, test_verdict.py
-.github/workflows/bee-ci.yml
 ```
 
 These paths are **judge paths** (`bee/**` in the `protected` list of `hive/project.json`; `.github/` by the hive's own rule, `protected_path` in its `docs/protocol.md`): an optimization task cannot modify them.

@@ -1,10 +1,11 @@
-# The hive's run, asked for three times an hour since GitHub drops most scheduled runs, in a project's own
-# repository (docs/hosting.md in Bee-ruche/hive, "GitHub starts it when it can"). Copied to the project's
-# .github/workflows/hive.yml, on its default branch, with the forty zeros below replaced by the commit of
-# Bee-ruche/hive's main that the project runs: forty zeros name no commit, and nothing runs until one is written there.
-# The run is the reusable workflow at that commit: its four jobs, their timeouts and what each may do are written
-# there, and each refuses to run unless it is Bee-ruche/hive's, at a commit of its main. tools/hive/test_hive.py
-# (TestTheRunWorkflow) holds this example.
+# The hive's run in a project's own repository, asked for three times an hour (GitHub drops most scheduled runs:
+# docs/hosting.md in Bee-ruche/hive, "GitHub starts it when it can") and, after each run, by the run itself (the job
+# next, "The next run, asked for by the run"). Copied to the project's .github/workflows/hive.yml, on its default
+# branch, with the forty zeros of both uses lines replaced by the commit of Bee-ruche/hive's main that the project
+# runs (forty zeros name no commit, and nothing runs until one is written there), and the branch of both if lines set
+# to the project's default branch. The run is the reusable workflow at that commit: its four jobs, their timeouts and
+# what each may do are written there, and each refuses to run unless it is Bee-ruche/hive's, at a commit of its main.
+# tools/hive/test_hive.py (TestTheRunWorkflow, TestTheNextRunWorkflow) holds this example.
 name: Hive
 on:
   schedule:
@@ -22,4 +23,18 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Bee-ruche/hive/.github/workflows/run.yml@f1cb2dfe2bd46a774afe458e1f9508d49355cd7d
+    uses: Bee-ruche/hive/.github/workflows/run.yml@954e66480c8f49dd9291803c2f7893231b337d9b
+  next:
+    # The project's next run, asked for by this one once it ends, whatever it did, unless a person cancelled it: about
+    # every next_minutes (10 to 180) counted from this run's start, never sooner, and none while another run waits or
+    # runs; on the same branch alone, at the same commit of Bee-ruche/hive as the run. The schedule above stays, to
+    # start the chain again if it breaks. It alone may start a run (actions: write); it reads no file and runs nothing
+    # but GitHub's API (docs/hosting.md in Bee-ruche/hive, "The next run, asked for by the run"). next_minutes 0, or
+    # no such job, asks for nothing.
+    needs: hive
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+    permissions:
+      actions: write
+    uses: Bee-ruche/hive/.github/workflows/next.yml@954e66480c8f49dd9291803c2f7893231b337d9b
+    with:
+      next_minutes: 20

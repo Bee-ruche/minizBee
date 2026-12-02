@@ -27,6 +27,18 @@ on the hive's branch at a3eba3b, on 20 November 2026, in the judge's image witho
 | n9 | tdefl_find_match_long 63 %, tdefl_compress_normal 18 %, tdefl_find_match 5 %, tdefl_compress_lz_codes 4 %, tdefl_match_length 3.6 % |
 | decompression | tinfl_decompress 94 %, tinfl_copy_overlap 1 % |
 
+Measured again on 1 December 2026, on the hive's branch at 6ba9ff4, with the same profiler and the same prefix
+(the first 131072 bytes of each file of the corpus), in the project's sandbox image without network, after the
+work accepted since 20 November had split and renamed functions (tdefl_compress_normal_body,
+tdefl_find_match_first, tdefl_find_match_long_far):
+
+| Scenario | Functions, by share of the scenario's instructions |
+| --- | --- |
+| n1 | tdefl_compress_normal_body 50 %, tdefl_find_match 18 %, tdefl_compress_lz_codes 8 %, outside miniz (memset, memcpy) 8 %, tdefl_record_match 6 %, tdefl_record_literal 3 %, mz_adler32 2.5 %, tdefl_match_length 1.5 % |
+| n6 | tdefl_compress_normal_body 26 %, tdefl_find_match_first 17 %, tdefl_find_match_long 16 %, tdefl_find_match_long_far 16 %, tdefl_find_match 8 %, outside miniz 5 %, tdefl_compress_lz_codes 3 %, tdefl_match_length 2.5 % |
+| n9 | tdefl_find_match_first 21 %, tdefl_find_match_long_far 20 %, tdefl_find_match_long 19 %, tdefl_compress_normal_body 19 %, tdefl_find_match 6 %, outside miniz 4 %, tdefl_match_length 3 %, tdefl_compress_lz_codes 2.5 % |
+| decompression | tinfl_decompress 94 %, outside miniz 5 %, tinfl_copy_overlap 1 % |
+
 ## Directions
 
 - A function that takes less than 4 % of a scenario cannot give 2 % on it: no task on it for that scenario.
@@ -40,6 +52,11 @@ on the hive's branch at a3eba3b, on 20 November 2026, in the judge's image witho
   stopwatch did not show it (miniz-0022 and miniz-0048, both closed). No new task that asks fewer instructions per
   symbol, per literal or per test on decompression. miniz-0049 and miniz-0054 stay. A new decompression task needs a
   change of structure the stopwatch can show, named in its title.
+- Decompression, on 1 December 2026: miniz-0054 was accepted. miniz-0049 no longer stays: it is closed on the
+  founder's word, after 28 deals and no acceptance (13 refusals as not proven, 5 as requirement not met, 10 deals
+  that ran out). It is cut again as two probes, each one change of structure named in its title (the loop over
+  literals, the copy of a match met in that loop), with the same goal and its proof; they alone are excepted from the
+  rule above. A further decompression task waits for their answers.
 
 ## Never
 
