@@ -20,12 +20,11 @@
 # (libclang-rt-18-dev), valgrind, cmake, make, zlib1g-dev (la référence des tests différentiels),
 # python3 avec PyYAML. Rien n'est téléchargé à l'exécution.
 #
-# Image de base : ubuntu:24.04, la version de la CI. Elle n'est PAS encore épinglée par digest :
-# Docker Hub n'était pas joignable depuis l'environnement qui a écrit ce fichier, et un digest non
-# vérifié serait pire que pas de digest. À faire par le premier mainteneur qui a le réseau :
-#   docker buildx imagetools inspect ubuntu:24.04     (relever le « Digest: sha256:… » de l'index)
-# puis écrire FROM ubuntu:24.04@sha256:<digest>, et justifier tout changement de digest en relecture.
-FROM ubuntu:24.04
+# Image de base : ubuntu:24.04, la version de la CI, ÉPINGLÉE PAR SON EMPREINTE (l'index multi-plateforme),
+# la même que l'image commune du juge (tools/judge/Dockerfile.base de la ruche) : même système de base. Lue
+# par mirror.gcr.io, le miroir de Docker Hub. Le lanceur local de la ruche refuse un FROM non
+# épinglé. Tout changement d'empreinte se justifie en relecture (docker buildx imagetools inspect <image>).
+FROM mirror.gcr.io/library/ubuntu@sha256:24737cef17f4e22b1977df7d9a05e77c4e28b7da5b8911f8d8ccda136bf3573c
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
