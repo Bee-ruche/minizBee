@@ -16,7 +16,19 @@
  ],
  "backoff_hours": 0,
  "cutter": {
-  "open": 6
+  "open": 6,
+  "floors": {
+   "gain_compression_throughput_n1": 0.0528,
+   "gain_compression_throughput_n6": 0.036,
+   "gain_compression_throughput_n9": 0.0208,
+   "gain_decompression_throughput": 0.1011,
+   "gain_ratio_n6": 0.0001,
+   "gain_max_memory_kb": 0.0247,
+   "gain_instructions_n1": 0.02,
+   "gain_instructions_n6": 0.02,
+   "gain_instructions_n9": 0.02,
+   "gain_instructions_decompression": 0.02
+  }
  },
  "members": {
   "only": [72140],
