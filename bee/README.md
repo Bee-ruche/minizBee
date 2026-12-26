@@ -28,10 +28,10 @@ git clone https://github.com/Bee-ruche/minizBee && cd minizBee
 python3 bee/corpus/generer.py                  # reference corpus (12 MB), checked against SHA256SUMS
 bee/tests/lancer.sh                            # differential tests + determinism (≈ 15 s)
 bee/fuzz/lancer.sh 120                         # fuzzing of both harnesses, 120 s each
-python3 bee/bench/ab.py --base upstream/master --candidate HEAD   # A/B bench (≈ 2 min 30 s)
+python3 bee/bench/ab.py --base HEAD --candidate :travail          # A/B bench (≈ 2 min 30 s)
 ```
 
-In a fork of the fork, `upstream` designates `Bee-ruche/minizBee` (`gh repo fork --clone` creates this remote). In a direct clone, use `--base origin/master`.
+`:travail` names the working copy, uncommitted changes included, and `HEAD` the commit it stands on. In a worker's clone that commit is the project's tip, the head of the branch `hive`, against which the judge measures a candidate: `hive start` puts the clone there, and a worker does not commit. Such a clone holds the project as the remote `upstream` with its branch `hive` alone (`upstream/hive`, fetched by `hive setup`): it has no `upstream/master`. `master` is the published branch, which trails `hive` until accepted work is published: a gain measured against it also counts what earlier tasks won.
 
 ## Sandbox: running code without network or secrets
 
@@ -76,7 +76,7 @@ If one of these protections cannot be set up, the launcher does not run the comm
 
 What changes for the commands of this README:
 
-- **`.git` is read-only and shows the history only.** A command that asks git for a remote's address or a setting of the clone finds none. `git commit` and `git worktree add` fail inside, and so does `bee/bench/ab.py`, which checks revisions out with `git worktree`. Run such a command on a private copy of the clone: `bee/sandbox/sans-docker.sh bash -c 'cp -a . /tmp/copy && cd /tmp/copy && python3 bee/bench/ab.py --base upstream/master --candidate HEAD'` (with `--json "$OLDPWD/report.json"` to keep the report in the work tree).
+- **`.git` is read-only and shows the history only.** A command that asks git for a remote's address or a setting of the clone finds none. `git commit` and `git worktree add` fail inside, and so does `bee/bench/ab.py`, which checks revisions out with `git worktree`. Run such a command on a private copy of the clone: `bee/sandbox/sans-docker.sh bash -c 'cp -a . /tmp/copy && cd /tmp/copy && python3 bee/bench/ab.py --base HEAD --candidate :travail'` (with `--json "$OLDPWD/report.json"` to keep the report in the work tree).
 - **Nothing outside the work tree exists inside.** Copy what a command needs into the work tree first, for instance the hive's `tools/judge` ("Common judge and plugin" below) into the unversioned `bee/construction/`.
 - A rename or a hard link between `bee/` and the rest of the tree fails ("cross-device"); `mv` and `cp` fall back to copying.
 - The command is root in name only: it has no capability, so `mount` fails, and `unshare -r` fails too (no user namespace can be made inside the sandbox).
@@ -208,7 +208,7 @@ MB = 10⁶ input bytes. Options: `--scenario n1|n6|n9|decompression|memoire`, `-
 
 ```bash
 python3 bee/bench/ab.py --base <rev> --candidate <rev> [--repetitions 10] [--instructions] [--json sortie.json]
-python3 bee/bench/ab.py --base upstream/master --candidate :travail     # uncommitted working copy
+python3 bee/bench/ab.py --base HEAD --candidate :travail                # the working copy, uncommitted changes included, against its commit
 python3 bee/bench/test_ab.py                                            # unit tests of the statistics
 ```
 
