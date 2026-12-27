@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Bee-ruche/hive/.github/workflows/run.yml@5d2b4938a30784d79d561b13e01a9dacf97c9eb2
+    uses: Bee-ruche/hive/.github/workflows/run.yml@3c4ba130a39c96c8e04ac35472d1c02e0ebefc87
   page:
     # After the run, whatever it did, unless a person cancelled it; on the same branch alone. The title is the line
     # under the project's name; the site's address is where GitHub Pages serves the page (https://owner.github.io/name,
@@ -34,7 +34,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    uses: Bee-ruche/hive/.github/workflows/page.yml@5d2b4938a30784d79d561b13e01a9dacf97c9eb2
+    uses: Bee-ruche/hive/.github/workflows/page.yml@3c4ba130a39c96c8e04ac35472d1c02e0ebefc87
     with:
       title: "miniz made faster, with the same bytes out"
       site_url: "https://bee-ruche.github.io/minizBee"
@@ -49,6 +49,6 @@ jobs:
     if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
     permissions:
       actions: write
-    uses: Bee-ruche/hive/.github/workflows/next.yml@5d2b4938a30784d79d561b13e01a9dacf97c9eb2
+    uses: Bee-ruche/hive/.github/workflows/next.yml@3c4ba130a39c96c8e04ac35472d1c02e0ebefc87
     with:
       next_minutes: 20
