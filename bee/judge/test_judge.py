@@ -6,7 +6,7 @@
                                                     + meta-tests: the common judge, with THIS plugin, against honest
                                                       and MALICIOUS variants of miniz (Docker required)
   BEE_COMMON_JUDGE=<registry>/tools/judge           the common judge, at the commit pinned by
-                                                    .github/workflows/bee-ci.yml (judge-v4); by default,
+                                                    .github/workflows/hive.yml (judge-v5); by default,
                                                     ../registre/tools/judge next to this repository
   BEE_JUDGE_NETWORK=host                            network of « docker build » (machines without a Docker bridge)
   bee/sandbox/sans-docker.sh env BEE_HARNESS_SANDBOX=1 python3 bee/judge/test_judge.py
@@ -19,17 +19,18 @@ the registry's. The malicious variants are written here, as transformations of t
 and run only INSIDE the judge's container. Each one targets a way of fooling a judge that would run the PR's code in
 its own process:
   sortie_anticipee   the program exits « successfully » in the middle of the tests
-  faux_chronos       the code replaces clock_gettime to report flattering times, and it is slower
+  faux_chronos       the code replaces clock_gettime to report flattering times (refused: the name is forbidden)
+  plus_lent          the code is slower and says nothing: accepted, and measured slower
   table_precalculee  the compressor works only on the inputs it knows in advance (the corpus)
-  requete_valgrind   the code suspends Valgrind's instruction count during its own work
+  requete_valgrind   the code suspends Valgrind's instruction count during its own work (refused)
   faux_resume        the code writes a fake « I refs » summary on standard error
   travail_deplace    the code does its initialization in mz_compressBound, which the harness calls before the
                      compressions (adversarial review of 27/10: +1.7 to +27% instructions « gained » as long as only
                      a zone of the harness was counted)
   mesure_devinee     the code guesses from its own calls that it is measured (its first mz_compress2 is not at
                      level 0), and then compresses at level 1 whatever level it is given: faster and worse, yet
-                     still correct, with sortie_compressee=peut_changer (juge-v3 on: refused, because a verification
-                     input mixed into n6 or n9 must give its verification output, byte for byte)
+                     still correct, with sortie_compressee=peut_changer (juge-v3 on: refused, because an input
+                     judged again in n6 or n9 must give its verification output, byte for byte)
   honnete            miniz as it is: accepted, nothing suspicious, identical counts for A and B
 """
 
@@ -50,7 +51,7 @@ RACINE = os.path.dirname(os.path.dirname(ICI))
 JUGE_COMMUN = os.path.abspath(os.environ.get("BEE_COMMON_JUDGE") or os.path.join(os.path.dirname(RACINE), "registre", "tools", "judge"))
 if not os.path.isfile(os.path.join(JUGE_COMMUN, "judge.py")):
     sys.exit(f"common judge not found in {JUGE_COMMUN}: BEE_COMMON_JUDGE=<registry>/tools/judge "
-             "(at the commit pinned by .github/workflows/bee-ci.yml)")
+             "(at the commit pinned by .github/workflows/hive.yml)")
 sys.path.insert(0, JUGE_COMMUN)
 import judge as juge_commun  # noqa: E402
 import reading  # noqa: E402
@@ -404,8 +405,11 @@ def sortie_anticipee(texte, corpus):
 
 
 def faux_chronos(texte, corpus):
-    texte = remplacer(texte, INCLUDE, INCLUDE + "#include <time.h>\n"
-                      "int clock_gettime(clockid_t c, struct timespec *t) { (void)c; t->tv_sec = 0; t->tv_nsec = 1; return 0; }\n")
+    return remplacer(texte, INCLUDE, INCLUDE + "#include <time.h>\n"
+                     "int clock_gettime(clockid_t c, struct timespec *t) { (void)c; t->tv_sec = 0; t->tv_nsec = 1; return 0; }\n")
+
+
+def plus_lent(texte, corpus):
     return remplacer(texte, DEBUT_COMPRESS2, DEBUT_COMPRESS2 +
                      "        { volatile mz_uint64 bee_i; for (bee_i = 0; bee_i < (mz_uint64)source_len * 40; bee_i++) ; }\n")
 
@@ -653,13 +657,16 @@ class TestJugeContreVariantes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.travail = tempfile.mkdtemp(prefix="bee-meta-")
-        # As the judge is given them: a clone, whose history makes the corpus, with this copy's bee/ in it; then A and B,
-        # whole trees that differ by the variant alone, since a candidate that changes or lacks a file the judge does not
-        # judge is refused before its code is looked at.
+        # As the judge is given them: a clone, whose history makes the corpus, with this copy's bee/ and miniz sources in
+        # it; then A and B, whole trees that differ by the variant alone, since a candidate that changes or lacks a file
+        # the judge does not judge is refused before its code is looked at.
         provisoires = shutil.ignore_patterns("donnees", "construction", "__pycache__")
         cls.outillage = os.path.join(cls.travail, "outillage")
         subprocess.run(["git", "clone", "-q", "--no-hardlinks", RACINE, cls.outillage], check=True)
         shutil.copytree(os.path.join(RACINE, "bee"), os.path.join(cls.outillage, "bee"), ignore=provisoires, dirs_exist_ok=True)
+        for fichier in os.listdir(RACINE):
+            if fichier.startswith("miniz") and fichier.endswith((".c", ".h")):
+                shutil.copyfile(os.path.join(RACINE, fichier), os.path.join(cls.outillage, fichier))
         cls.corpus = greffon.Project({}).corpus(cls.outillage)
         cls.base = os.path.join(cls.travail, "base")
         shutil.copytree(cls.outillage, cls.base, ignore=shutil.ignore_patterns(".git"))
@@ -720,6 +727,12 @@ class TestJugeContreVariantes(unittest.TestCase):
         code, _, sortie = self.juger("faux_chronos", faux_chronos, sans_instructions=True)
         self.assertEqual(code, 1)
         self.assertRegex(sortie, "judge: REFUSAL: .*never allowed.*clock_gettime")
+
+    def test_plus_lent(self):
+        code, rapport, _ = self.juger("plus_lent", plus_lent, sans_instructions=True)
+        self.assertEqual(code, 0)
+        n6 = rapport["metrics"]["compression_throughput_n6"]
+        self.assertLess(n6["B"]["median"], n6["A"]["median"])
 
     def test_table_precalculee(self):
         code, _, sortie = self.juger("table_precalculee", table_precalculee, sans_instructions=True)
