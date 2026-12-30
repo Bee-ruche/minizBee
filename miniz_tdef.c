@@ -479,14 +479,77 @@ extern "C"
     static const mz_uint mz_bitmasks[17] = { 0x0000, 0x0001, 0x0003, 0x0007, 0x000F, 0x001F, 0x003F, 0x007F, 0x00FF, 0x01FF, 0x03FF, 0x07FF, 0x0FFF, 0x1FFF, 0x3FFF, 0x7FFF, 0xFFFF };
 
 #if TDEFL_USE_64BIT_BITBUF
+    /* Per distance symbol: its base (as match_dist, the distance less one), its number of extra bits, and its entry in dist_table (see below). */
+    static const mz_uint16 s_tdefl_dist_base[30] = { 0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576 };
+    static const mz_uint8 s_tdefl_dist_extra[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+    static const mz_uint16 s_tdefl_dist_slot[30] = { 0, 254, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283 };
     static mz_bool tdefl_compress_lz_codes(tdefl_compressor *d)
     {
         mz_uint flags;
-        mz_uint8 *pLZ_codes;
+        const mz_uint8 *pLZ_codes = d->m_lz_code_buf;
         mz_uint8 *pOutput_buf = d->m_pOutput_buf;
-        mz_uint8 *pLZ_code_buf_end = d->m_pLZ_code_buf;
+        mz_uint8 *pOutput_buf_end = d->m_pOutput_buf_end;
+        const mz_uint8 *pLZ_code_buf_end = d->m_pLZ_code_buf;
+        const mz_uint16 *pLit_codes = d->m_huff_codes[0];
+        const mz_uint8 *pLit_sizes = d->m_huff_code_sizes[0];
+        const mz_uint16 *pDist_codes = d->m_huff_codes[1];
+        const mz_uint8 *pDist_sizes = d->m_huff_code_sizes[1];
         mz_uint64 bit_buffer = d->m_bit_buffer;
         mz_uint bits_in = d->m_bits_in;
+        /* Per block, for each match_len: the length symbol's code followed by its extra bits (len_codes), how
+           many bits that is (len_sizes), and 1 shifted left by as many (len_muls). Built run by run (the extra
+           bits of a run are the low bits of the value, the bases being multiples of their run's length).
+           For the distance, one entry per symbol, and no branch chooses it: match_dist (0 to 32767) converts
+           exactly to a float, whose exponent and first mantissa bit are, from 2 on, the symbol (symbol s of
+           2 or more starts at (2 + (s & 1)) << (s / 2 - 1)). The float's top bits (>> 22) are 0 for 0, 254
+           for 1 and 254 + s from 2 on: the entry's index (IEEE 754 single precision, which the platforms
+           this variant is built for have). An entry's extra bits are match_dist less the symbol's base, so
+           the symbol's code followed by them is match_dist * (1 << size) + (code - (base << size)): one
+           multiply and one add, the same value (below 2^28; the 32-bit arithmetic wraps and comes back).
+           dist_table holds the multipliers at [index], the addends at [40 + index] and the sizes at
+           [80 + index].
+           A match is then one value, its distance part times len_muls under its length part, put at once:
+           the same bits in the same order as the four puts of the generic variant.
+           The sizes are kept as 32-bit words, the literals' too (a copy made per block, with their codes):
+           adding one to bits_in is then a single add from memory, with no widening load before it. */
+        mz_uint64 len_codes[256], len_muls[256];
+        mz_uint32 len_sizes[256], lit_sizes[256];
+        mz_uint16 lit_codes[256];
+        mz_uint32 dist_table[364];
+        mz_uint i, j, run_end;
+
+        /* The distance symbols' extra-bit tables serve the generic variant only. */
+        (void)s_tdefl_small_dist_extra;
+        (void)s_tdefl_large_dist_extra;
+
+        for (i = 0; i < 256; i = run_end)
+        {
+            mz_uint sym = s_tdefl_len_sym[i], n = s_tdefl_len_extra[i];
+            mz_uint size = pLit_sizes[sym], total = size + n;
+            mz_uint64 code = pLit_codes[sym] | ((i & mz_bitmasks[n]) << size), step = (mz_uint64)1 << size;
+            mz_uint64 mul = (mz_uint64)1 << total;
+            /* Within a run the extra bits count up by one from those of i, without wrapping (run 284 too). */
+            run_end = (sym == 284) ? 255 : i + (1U << n);
+            for (j = i; j < run_end; j++, code += step)
+            {
+                len_codes[j] = code;
+                len_sizes[j] = total;
+                len_muls[j] = mul;
+            }
+        }
+        for (i = 0; i < 30; i++)
+        {
+            mz_uint size = pDist_sizes[i];
+            j = s_tdefl_dist_slot[i];
+            dist_table[j] = 1U << size;
+            dist_table[40 + j] = pDist_codes[i] - (s_tdefl_dist_base[i] << size);
+            dist_table[80 + j] = size + s_tdefl_dist_extra[i];
+        }
+        for (i = 0; i < 256; i++)
+        {
+            lit_sizes[i] = pLit_sizes[i];
+            lit_codes[i] = pLit_codes[i];
+        }
 
 #define TDEFL_PUT_BITS_FAST(b, l)                    \
     {                                                \
@@ -494,67 +557,168 @@ extern "C"
         bits_in += (l);                              \
     }
 
+#define TDEFL_LZ_MATCH()                                                                   \
+    {                                                                                      \
+        size_t match_len = pLZ_codes[0];                                                   \
+        mz_uint32 match_dist, dist_index;                                                  \
+        float dist_float;                                                                  \
+        mz_uint16 dist16;                                                                  \
+        memcpy(&dist16, pLZ_codes + 1, sizeof(dist16));                                    \
+        match_dist = dist16;                                                               \
+        pLZ_codes += 3;                                                                    \
+        MZ_ASSERT(pLit_sizes[s_tdefl_len_sym[match_len]]);                                 \
+        MZ_ASSERT(pDist_sizes[(match_dist < 512) ? s_tdefl_small_dist_sym[match_dist] : s_tdefl_large_dist_sym[match_dist >> 8]]); \
+        TDEFL_PUT_BITS_FAST(len_codes[match_len], len_sizes[match_len]);                   \
+        dist_float = (float)(int)match_dist;                                               \
+        memcpy(&dist_index, &dist_float, sizeof(dist_index));                              \
+        dist_index >>= 22;                                                                 \
+        TDEFL_PUT_BITS_FAST(match_dist * dist_table[dist_index] + dist_table[40 + dist_index], dist_table[80 + dist_index]); \
+    }
+
+#define TDEFL_LZ_LIT()                                       \
+    {                                                        \
+        size_t lit = *pLZ_codes++;                           \
+        MZ_ASSERT(pLit_sizes[lit]);                          \
+        TDEFL_PUT_BITS_FAST(lit_codes[lit], lit_sizes[lit]); \
+    }
+
+/* A flush writes the 8 bytes of the bit buffer, advances by the whole bytes among them (7 at most, the
+   buffer holding 63 bits at most), and takes the bits left over, fewer than 8, back from the byte it now
+   points at, which is one of the 8 just written (the buffer holds nothing above bits_in). */
+#define TDEFL_LZ_FLUSH_UNCHECKED()                           \
+    {                                                        \
+        memcpy(pOutput_buf, &bit_buffer, sizeof(mz_uint64)); \
+        pOutput_buf += (bits_in >> 3);                       \
+        bit_buffer = *pOutput_buf;                           \
+        bits_in &= 7;                                        \
+    }
+
+#define TDEFL_LZ_FLUSH()                    \
+    {                                       \
+        if (pOutput_buf >= pOutput_buf_end) \
+            return MZ_FALSE;                \
+        TDEFL_LZ_FLUSH_UNCHECKED();         \
+    }
+
+        /* Whole groups: a flag byte followed by more than 24 bytes (the most its 8 codes can take) is not
+           the last group, so its 8 codes are all there, and they are written without a test of the end of
+           the codes. A group is written as two halves of 4 codes, each by the one of 16 sequences that its
+           4 flags select: one jump instead of 4 tests, and each sequence knows where its matches and its
+           runs of literals are. The bit buffer is flushed before a match (which then finds at most 7 bits
+           in it and adds at most 48) and tested once before a run of 1 or 2 literals, against what the
+           run can add at most (15 bits each): it never holds more than 63. A group so starts with at most 63 bits and adds
+           at most 8 * 48, and no output position in it is more than 56 bytes from where it starts: if
+           that is more than 56 bytes from the end, none of the tests the original makes before its
+           flushes can fail, and they are made once per group, with the same outcome. */
+#define TDEFL_LZ_M()                                                                       \
+    {                                                                                      \
+        size_t match_len = pLZ_codes[0];                                                   \
+        mz_uint32 match_dist, dist_bits;                                                   \
+        size_t dist_index;                                                                 \
+        mz_uint64 both;                                                                    \
+        mz_uint16 dist16;                                                                  \
+        float dist_float;                                                                  \
+        memcpy(&dist16, pLZ_codes + 1, sizeof(dist16));                                    \
+        match_dist = dist16;                                                               \
+        pLZ_codes += 3;                                                                    \
+        dist_float = (float)(int)match_dist;                                               \
+        memcpy(&dist_bits, &dist_float, sizeof(dist_bits));                                \
+        dist_index = dist_bits >> 22;                                                      \
+        both = (mz_uint64)(match_dist * dist_table[dist_index] + dist_table[40 + dist_index]) * len_muls[match_len]; \
+        both |= len_codes[match_len];                                                      \
+        memcpy(pOutput_buf, &bit_buffer, sizeof(mz_uint64));                               \
+        pOutput_buf += (bits_in >> 3);                                                     \
+        bits_in &= 7;                                                                      \
+        bit_buffer = (mz_uint64)*pOutput_buf | (both << bits_in);                          \
+        bits_in += len_sizes[match_len];                                                   \
+        bits_in += dist_table[80 + dist_index];                                                 \
+    }
+#define TDEFL_LZ_L1()                   \
+    {                                   \
+        if (bits_in > 48)               \
+            TDEFL_LZ_FLUSH_UNCHECKED(); \
+        TDEFL_LZ_LIT();                 \
+    }
+#define TDEFL_LZ_L2()                   \
+    {                                   \
+        if (bits_in > 33)               \
+            TDEFL_LZ_FLUSH_UNCHECKED(); \
+        TDEFL_LZ_LIT();                 \
+        TDEFL_LZ_LIT();                 \
+    }
+#define TDEFL_LZ_HALF(f)                                                        \
+    switch ((f) & 15)                                                           \
+    {                                                                           \
+        case 0: TDEFL_LZ_L2(); TDEFL_LZ_L2(); break;                            \
+        case 1: TDEFL_LZ_M(); TDEFL_LZ_L2(); TDEFL_LZ_L1(); break;              \
+        case 2: TDEFL_LZ_L1(); TDEFL_LZ_M(); TDEFL_LZ_L2(); break;              \
+        case 3: TDEFL_LZ_M(); TDEFL_LZ_M(); TDEFL_LZ_L2(); break;               \
+        case 4: TDEFL_LZ_L2(); TDEFL_LZ_M(); TDEFL_LZ_L1(); break;              \
+        case 5: TDEFL_LZ_M(); TDEFL_LZ_L1(); TDEFL_LZ_M(); TDEFL_LZ_L1(); break; \
+        case 6: TDEFL_LZ_L1(); TDEFL_LZ_M(); TDEFL_LZ_M(); TDEFL_LZ_L1(); break; \
+        case 7: TDEFL_LZ_M(); TDEFL_LZ_M(); TDEFL_LZ_M(); TDEFL_LZ_L1(); break; \
+        case 8: TDEFL_LZ_L2(); TDEFL_LZ_L1(); TDEFL_LZ_M(); break;              \
+        case 9: TDEFL_LZ_M(); TDEFL_LZ_L2(); TDEFL_LZ_M(); break;               \
+        case 10: TDEFL_LZ_L1(); TDEFL_LZ_M(); TDEFL_LZ_L1(); TDEFL_LZ_M(); break; \
+        case 11: TDEFL_LZ_M(); TDEFL_LZ_M(); TDEFL_LZ_L1(); TDEFL_LZ_M(); break; \
+        case 12: TDEFL_LZ_L2(); TDEFL_LZ_M(); TDEFL_LZ_M(); break;              \
+        case 13: TDEFL_LZ_M(); TDEFL_LZ_L1(); TDEFL_LZ_M(); TDEFL_LZ_M(); break; \
+        case 14: TDEFL_LZ_L1(); TDEFL_LZ_M(); TDEFL_LZ_M(); TDEFL_LZ_M(); break; \
+        case 15: TDEFL_LZ_M(); TDEFL_LZ_M(); TDEFL_LZ_M(); TDEFL_LZ_M(); break; \
+    }
+
+        if ((pLZ_code_buf_end - pLZ_codes > 25) && (pOutput_buf_end - pOutput_buf > 56))
+        {
+            const mz_uint8 *pLZ_codes_fast_end = pLZ_code_buf_end - 25;
+            const mz_uint8 *pOutput_buf_fast_end = pOutput_buf_end - 56;
+            do
+            {
+                flags = *pLZ_codes++;
+                TDEFL_LZ_HALF(flags);
+                TDEFL_LZ_HALF(flags >> 4);
+            } while ((pLZ_codes < pLZ_codes_fast_end) && (pOutput_buf < pOutput_buf_fast_end));
+        }
+#undef TDEFL_LZ_HALF
+#undef TDEFL_LZ_L2
+#undef TDEFL_LZ_L1
+#undef TDEFL_LZ_M
+        /* Back to at most 7 bits, as the codes below expect (the last group left the output more than 56 - 48
+           bytes from its end). */
+        if (bits_in > 7)
+            TDEFL_LZ_FLUSH_UNCHECKED();
+
+        /* The last groups, possibly partial: as before, one code at a time. */
         flags = 1;
-        for (pLZ_codes = d->m_lz_code_buf; pLZ_codes < pLZ_code_buf_end; flags >>= 1)
+        for (; pLZ_codes < pLZ_code_buf_end; flags >>= 1)
         {
             if (flags == 1)
                 flags = *pLZ_codes++ | 0x100;
 
             if (flags & 1)
             {
-                mz_uint s0, s1, n0, n1, sym, num_extra_bits;
-                mz_uint match_len = pLZ_codes[0];
-                mz_uint match_dist = (pLZ_codes[1] | (pLZ_codes[2] << 8));
-                pLZ_codes += 3;
-
-                MZ_ASSERT(d->m_huff_code_sizes[0][s_tdefl_len_sym[match_len]]);
-                TDEFL_PUT_BITS_FAST(d->m_huff_codes[0][s_tdefl_len_sym[match_len]], d->m_huff_code_sizes[0][s_tdefl_len_sym[match_len]]);
-                TDEFL_PUT_BITS_FAST(match_len & mz_bitmasks[s_tdefl_len_extra[match_len]], s_tdefl_len_extra[match_len]);
-
-                /* This sequence coaxes MSVC into using cmov's vs. jmp's. */
-                s0 = s_tdefl_small_dist_sym[match_dist & 511];
-                n0 = s_tdefl_small_dist_extra[match_dist & 511];
-                s1 = s_tdefl_large_dist_sym[match_dist >> 8];
-                n1 = s_tdefl_large_dist_extra[match_dist >> 8];
-                sym = (match_dist < 512) ? s0 : s1;
-                num_extra_bits = (match_dist < 512) ? n0 : n1;
-
-                MZ_ASSERT(d->m_huff_code_sizes[1][sym]);
-                TDEFL_PUT_BITS_FAST(d->m_huff_codes[1][sym], d->m_huff_code_sizes[1][sym]);
-                TDEFL_PUT_BITS_FAST(match_dist & mz_bitmasks[num_extra_bits], num_extra_bits);
+                TDEFL_LZ_MATCH();
             }
             else
             {
-                mz_uint lit = *pLZ_codes++;
-                MZ_ASSERT(d->m_huff_code_sizes[0][lit]);
-                TDEFL_PUT_BITS_FAST(d->m_huff_codes[0][lit], d->m_huff_code_sizes[0][lit]);
-
+                TDEFL_LZ_LIT();
                 if (((flags & 2) == 0) && (pLZ_codes < pLZ_code_buf_end))
                 {
                     flags >>= 1;
-                    lit = *pLZ_codes++;
-                    MZ_ASSERT(d->m_huff_code_sizes[0][lit]);
-                    TDEFL_PUT_BITS_FAST(d->m_huff_codes[0][lit], d->m_huff_code_sizes[0][lit]);
-
+                    TDEFL_LZ_LIT();
                     if (((flags & 2) == 0) && (pLZ_codes < pLZ_code_buf_end))
                     {
                         flags >>= 1;
-                        lit = *pLZ_codes++;
-                        MZ_ASSERT(d->m_huff_code_sizes[0][lit]);
-                        TDEFL_PUT_BITS_FAST(d->m_huff_codes[0][lit], d->m_huff_code_sizes[0][lit]);
+                        TDEFL_LZ_LIT();
                     }
                 }
             }
-
-            if (pOutput_buf >= d->m_pOutput_buf_end)
-                return MZ_FALSE;
-
-            memcpy(pOutput_buf, &bit_buffer, sizeof(mz_uint64));
-            pOutput_buf += (bits_in >> 3);
-            bit_buffer >>= (bits_in & ~7);
-            bits_in &= 7;
+            TDEFL_LZ_FLUSH();
         }
 
+#undef TDEFL_LZ_FLUSH
+#undef TDEFL_LZ_FLUSH_UNCHECKED
+#undef TDEFL_LZ_LIT
+#undef TDEFL_LZ_MATCH
 #undef TDEFL_PUT_BITS_FAST
 
         d->m_pOutput_buf = pOutput_buf;
@@ -702,9 +866,24 @@ static mz_bool tdefl_compress_lz_codes(tdefl_compressor *d)
             {
                 TDEFL_PUT_BITS(d->m_total_lz_bytes & 0xFFFF, 16);
             }
-            for (i = 0; i < d->m_total_lz_bytes; ++i)
+            /* The bit buffer is empty here (byte aligned, then two whole 16-bit fields): the block's bytes are
+               copied straight from the circular dictionary, in pieces where it wraps, up to the end of the
+               output buffer, exactly as the byte-by-byte TDEFL_PUT_BITS(…, 8) loop wrote them. */
+            MZ_ASSERT(!d->m_bits_in);
             {
-                TDEFL_PUT_BITS(d->m_dict[(d->m_lz_code_buf_dict_pos + i) & TDEFL_LZ_DICT_SIZE_MASK], 8);
+                mz_uint pos = d->m_lz_code_buf_dict_pos & TDEFL_LZ_DICT_SIZE_MASK;
+                size_t room = (size_t)(d->m_pOutput_buf_end - d->m_pOutput_buf);
+                size_t left = (d->m_total_lz_bytes < room) ? d->m_total_lz_bytes : room;
+                while (left)
+                {
+                    size_t piece = TDEFL_LZ_DICT_SIZE - pos;
+                    if (piece > left)
+                        piece = left;
+                    memcpy(d->m_pOutput_buf, d->m_dict + pos, piece);
+                    d->m_pOutput_buf += piece;
+                    left -= piece;
+                    pos = 0;
+                }
             }
         }
         /* Check for the extremely unlikely (if not impossible) case of the compressed block not fitting into the output buffer when using dynamic codes. */
@@ -806,13 +985,14 @@ static mz_bool tdefl_compress_lz_codes(tdefl_compressor *d)
 #define TDEFL_READ_UNALIGNED_WORD(p) *(const mz_uint16 *)(p)
 #define TDEFL_READ_UNALIGNED_WORD2(p) *(const mz_uint16 *)(p)
 #endif /* MINIZ_UNALIGNED_USE_MEMCPY */
-    static MZ_FORCEINLINE void tdefl_find_match(tdefl_compressor *d, mz_uint lookahead_pos, mz_uint max_dist, mz_uint max_match_len, mz_uint *pMatch_dist, mz_uint *pMatch_len)
+    static MZ_FORCEINLINE void tdefl_find_match(tdefl_compressor *d, mz_uint lookahead_pos, mz_uint max_dist, mz_uint max_match_len, mz_uint *pMatch_dist, mz_uint *pMatch_len, const mz_uint long_budget)
     {
         mz_uint dist, pos = lookahead_pos & TDEFL_LZ_DICT_SIZE_MASK, match_len = *pMatch_len, probe_pos = pos, next_probe_pos, probe_len;
         mz_uint num_probes_left = d->m_max_probes[match_len >= 32];
         const mz_uint16 *s = (const mz_uint16 *)(d->m_dict + pos), *p, *q;
         mz_uint16 c01 = TDEFL_READ_UNALIGNED_WORD(&d->m_dict[pos + match_len - 1]), s01 = TDEFL_READ_UNALIGNED_WORD2(s);
         MZ_ASSERT(max_match_len <= TDEFL_MAX_MATCH_LEN);
+        (void)long_budget;
         if (max_match_len <= match_len)
             return;
         for (;;)
@@ -859,86 +1039,584 @@ static mz_bool tdefl_compress_lz_codes(tdefl_compressor *d)
         }
     }
 #else
-static MZ_FORCEINLINE void tdefl_find_match(tdefl_compressor *d, mz_uint lookahead_pos, mz_uint max_dist, mz_uint max_match_len, mz_uint *pMatch_dist, mz_uint *pMatch_len)
+/* Longueur commune de p et q, plafonnée à max_match_len : par mots de 64 bits tant qu'il reste au
+   moins 8 octets sous le plafond, puis octet par octet (voir TDEFL_FIND_MATCH_64BIT plus haut). */
+static MZ_FORCEINLINE mz_uint tdefl_match_length(const mz_uint8 *p, const mz_uint8 *q, mz_uint max_match_len)
 {
-    mz_uint dist, pos = lookahead_pos & TDEFL_LZ_DICT_SIZE_MASK, match_len = *pMatch_len, probe_pos = pos, next_probe_pos, probe_len;
-    mz_uint num_probes_left = d->m_max_probes[match_len >= 32];
+    mz_uint probe_len;
+#if TDEFL_FIND_MATCH_64BIT
+    probe_len = 0;
+    while ((max_match_len - probe_len) >= 8)
+    {
+        mz_uint64 wp, wq, x;
+        memcpy(&wp, p, sizeof(wp));
+        memcpy(&wq, q, sizeof(wq));
+        x = wp ^ wq;
+        if (x)
+            return probe_len + (mz_uint)(__builtin_ctzll(x) >> 3);
+        p += 8;
+        q += 8;
+        probe_len += 8;
+    }
+    while ((probe_len < max_match_len) && (*p == *q))
+    {
+        p++;
+        q++;
+        probe_len++;
+    }
+#else
+    for (probe_len = 0; probe_len < max_match_len; probe_len++)
+        if (*p++ != *q++)
+            break;
+#endif
+    return probe_len;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#define TDEFL_NOINLINE __attribute__((__noinline__))
+#elif defined(_MSC_VER)
+#define TDEFL_NOINLINE __declspec(noinline)
+#else
+#define TDEFL_NOINLINE
+#endif
+
+/* The general search of tdefl_find_match (task miniz-0036), for a budget of 3 or more: the probes of
+   the chain of lookahead_pos, in the same order, with the same budget and the same comparisons as
+   before. Returns 0 if no match longer than match_len was found, (distance << 16) | length otherwise
+   (length >= 3, distance < 32768). It is a function of its own so that its loop keeps its registers,
+   and the caller's loop its own. Since task miniz-0044, it is entered at the first candidate of the
+   chain, from tdefl_find_match_first (below), with dist_base = max_dist - lookahead_pos,
+   pTail = m_dict + match_len - 1, and state = (budget left << 16) | the candidate's masked position.
+   Per probe: the index is a size_t (no extension between the link and the two reads it indexes), and
+   the distance test is made against a base computed once per call. With
+   dist = (mz_uint16)(lookahead_pos - next) and max_dist < 32768,
+   (mz_uint16)(next + max_dist - lookahead_pos) is max_dist - dist when dist <= max_dist, and
+   65536 + max_dist - dist > max_dist otherwise: it exceeds max_dist exactly when dist does. The
+   distance itself is computed for the candidates only, from the masked positions: a candidate has
+   dist <= max_dist < 32768, so dist == (pos - probe_pos) & TDEFL_LZ_DICT_SIZE_MASK.
+
+   Task miniz-0050, the walk of the chain: the same links, in the same order, and each costs fewer
+   instructions. A link n (an m_next, 16 bits) is followed unless it is null or its distance,
+   (mz_uint16)(lookahead_pos - n), exceeds max_dist. With L = (mz_uint16)lookahead_pos and
+   M = max_dist (M < 32768: the caller's lookahead holds 3 bytes at least, and the dictionary and
+   the lookahead share 32768 bytes), the links to follow are, exactly:
+   - where L > M: those from L - M to L. None is null, and one test finds them, the one of
+     miniz-0036 above (the walk "far", unchanged);
+   - where L <= M: those from 1 to L (distances 0 to L - 1; the null link would have distance L),
+     and those from 65536 + L - M to 65535 (distances L + 1 to M, across the wrap of the 16 bits).
+     Each of the two ranges has a test of its own, cheaper than the two tests of the end of the
+     chain: n - 1 < L for the first, in unsigned arithmetic (false for a null link, whose n - 1
+     wraps to the largest value), and n >= 65536 + L - M for the second. In the first 32 KiB of a
+     stream (L == M) the second range holds nothing.
+     In a range, the masked position of a link is known without masking it: the link itself in
+     the first (L <= M < 32768), the link less 32768 in the second (65536 + L - M >= 32768), a
+     constant that the two reads of a probe (m_next, and the two bytes at match_len - 1) take into
+     their address. So the link read from m_next is the index of the next read as it is: no
+     instruction stands between the read of a link and the read of the next, which is what the
+     walk of a chain waits on.
+     The walk has two loops, one per range ("recent" and "old"). Each makes its own range's test,
+     and a link that fails it is given the other range's test: if it fails that too, it is not a
+     link to follow and the chain ends there, as before; otherwise the walk goes on in the other
+     loop, from the same place (same link, same budget, same turn of the three probes). A chain
+     usually runs through the recent links, then through the old ones, but nothing depends on it.
+   A candidate (its two bytes at match_len - 1 equal the string's): where 64-bit words are read
+   (TDEFL_FIND_MATCH_64BIT), its first 8 bytes are compared first with the string's, read once per
+   call. If they differ, at byte n < 8, the common length is min(n, max_match_len), whatever the
+   bytes after it: the candidate is passed over if n <= match_len (then the length is not above
+   match_len either), and taken with min(n, max_match_len) otherwise, exactly as
+   tdefl_match_length would say. Its distance is not null (a string does not differ from itself),
+   so the test of a null distance is left to the candidates whose 8 bytes are equal, which go
+   through that test and tdefl_match_length as before. Both reads of 8 bytes stay inside m_dict
+   (a masked position is below 32768, and m_dict holds 257 bytes more). */
+/* A test that is seldom true (task miniz-0043): a hint for the layout of the code, which changes no result. */
+#if defined(__GNUC__) || defined(__clang__)
+#define TDEFL_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define TDEFL_UNLIKELY(x) (x)
+#endif
+/* The next link of the walk "far": probe_pos is the masked position. */
+#define TDEFL_LINK_FAR(OWN, OTHER)                                                                \
+    probe_pos = d->m_next[probe_pos];                                                             \
+    if ((mz_uint16)(probe_pos + dist_base) > max_dist16)                                          \
+        return found;                                                                             \
+    probe_pos &= TDEFL_LZ_DICT_SIZE_MASK;
+/* The next link of the walk "recent": probe_pos is a size_t that holds the link, which is its masked
+   position. A link outside the range goes on in the walk "old", from the same place in its loop (the
+   label OTHER; OWN is this place), if it is in that walk's range. The link is read at IDX, the masked
+   position of the link before it, which TDEFL_LINK_RECENT writes as the loop holds it (task
+   miniz-0043: TDEFL_STEP_RECENT is the same link without the label, for a loop that writes the masked
+   position in another way where that is cheaper). */
+#define TDEFL_STEP_RECENT(IDX, OTHER)                                                             \
+    probe_pos = d->m_next[IDX];                                                                   \
+    if ((probe_pos - 1U) >= chain_recent)                                                         \
+    {                                                                                             \
+        if (probe_pos < chain_old)                                                                \
+            return found;                                                                         \
+        goto OTHER;                                                                               \
+    }
+#define TDEFL_LINK_RECENT(OWN, OTHER) TDEFL_STEP_RECENT(probe_pos, OTHER) OWN:
+/* The next link of the walk "old": the same, the other way round; probe_pos holds the link, which is
+   its masked position plus 32768. */
+#define TDEFL_STEP_OLD(IDX, OTHER)                                                                \
+    probe_pos = d->m_next[IDX];                                                                   \
+    if (probe_pos < chain_old)                                                                    \
+    {                                                                                             \
+        if ((probe_pos - 1U) >= chain_recent)                                                     \
+            return found;                                                                         \
+        goto OTHER;                                                                               \
+    }
+#define TDEFL_LINK_OLD(OWN, OTHER) TDEFL_STEP_OLD(probe_pos - 32768U, OTHER) OWN:
+/* The same two links for the walk "far" where L - M < 32768 <= L (TDEFL_STEP_LOW16 and
+   TDEFL_STEP_HIGH16, below), as tdefl_find_match_first writes them (task miniz-0051). */
+#define TDEFL_LINK_LOW16(OWN, OTHER) TDEFL_STEP_LOW16(probe_pos, OTHER) OWN:
+#define TDEFL_LINK_HIGH16(OWN, OTHER) TDEFL_STEP_HIGH16(probe_pos - 32768U, OTHER) OWN:
+/* The two bytes of the link at match_len - 1: a candidate if they are the string's. OFFSET is what
+   probe_pos holds above the masked position: 32768 in the walk "old", 0 in the others. */
+#define TDEFL_PROBE_TAIL(OFFSET)                                                                  \
+    memcpy(&w, pTail + (probe_pos - OFFSET), sizeof(w));                                          \
+    if (w == c01)                                                                                 \
+        break;
+#if TDEFL_FIND_MATCH_64BIT
+#define TDEFL_CANDIDATE_LENGTH(OFFSET)                                                            \
+    memcpy(&cand8, d->m_dict + (probe_pos & TDEFL_LZ_DICT_SIZE_MASK), sizeof(cand8));             \
+    cand8 ^= str8;                                                                                \
+    if (cand8)                                                                                    \
+    {                                                                                             \
+        probe_len = (mz_uint)__builtin_ctzll(cand8) >> 3;                                         \
+        if (probe_len <= match_len)                                                               \
+            continue;                                                                             \
+        if (probe_len > max_match_len)                                                            \
+            probe_len = max_match_len;                                                            \
+        dist = (pos - (mz_uint)probe_pos) & TDEFL_LZ_DICT_SIZE_MASK;                              \
+    }                                                                                             \
+    else                                                                                          \
+    {                                                                                             \
+        dist = (pos - (mz_uint)probe_pos) & TDEFL_LZ_DICT_SIZE_MASK;                              \
+        if (!dist)                                                                                \
+            return found;                                                                         \
+        probe_len = tdefl_match_length(d->m_dict + pos, d->m_dict + (probe_pos & TDEFL_LZ_DICT_SIZE_MASK), max_match_len); \
+        if (probe_len <= match_len)                                                               \
+            continue;                                                                             \
+    }
+#else
+#define TDEFL_CANDIDATE_LENGTH(OFFSET)                                                            \
+    dist = (pos - (mz_uint)probe_pos) & TDEFL_LZ_DICT_SIZE_MASK;                                  \
+    if (!dist)                                                                                    \
+        return found;                                                                             \
+    probe_len = tdefl_match_length(d->m_dict + pos, d->m_dict + (probe_pos & TDEFL_LZ_DICT_SIZE_MASK), max_match_len); \
+    if (probe_len <= match_len)                                                                   \
+        continue;
+#endif
+/* Task miniz-0043: the same probes, in the same order, with the same budget and the same comparisons,
+   and fewer instructions for each.
+   - The walk "far" (L > M) follows the links from F = L - M to L, none null and with no wrap of the
+     16 bits. It masked each link to find its position, and tested it with an addition and a
+     comparison. Where F < 32768 <= L (all of this walk but a few positions, see below), it now has
+     two loops, as the other walk has: one for the links from F to 32767 ("low", which are their own
+     masked position), one for the links from 32768 to L ("high", the masked position plus 32768, a
+     constant of the addresses read). Each has one comparison for test, of the link as a signed
+     number of 16 bits (the conversion of a value above 32767 to mz_int16 is the implementation's to
+     define, and every compiler miniz knows takes the 16 low bits, as two's complement): a link n is
+     in the range "low" exactly when (mz_int16)n >= (mz_int16)F, F being positive and the links above
+     32767 negative; it is in the range "high" exactly when (mz_int16)n <= (mz_int16)L, L being
+     negative and the links below 32768 positive or null. A link that fails its loop's test is given
+     the other's, and the chain ends there if it fails both, as it did on the single test of before
+     (the two ranges are the links from F to L, exactly): otherwise the walk goes on in the other
+     loop, from the same place. No instruction masks a link, and none stands between the read of a
+     link and the read of the next.
+   - The other positions of the walk "far" (L < 32768, or F >= 32768: few of them) keep two loops of
+     the same shape, whose ranges may be empty: the links from F to min(L, 32767), and those from max(F, 32768) to L. A range of
+     first link A that holds N links has the link n exactly when n - A < N, in unsigned arithmetic
+     (N == 0: never), n - A being n + (-A) with -A kept (tdefl_find_match_long_wrap).
+   - In every loop, the search goes on after a candidate through a first link of its own, read at the
+     candidate's masked position (found by a mask, on the candidates only), and joins the loop after
+     its first link: the loop itself then needs the masked position of no link in a register, which
+     the walks "old" and "high" computed at each probe for that one use.
+   Each walk has a function of its own, so that its loops keep their bounds in registers:
+   tdefl_find_match_long, which the search is handed on to, keeps the walk of L <= M and hands the
+   others its own arguments. */
+#define TDEFL_STEP_LOW16(IDX, OTHER)                                                              \
+    probe_pos = d->m_next[IDX];                                                                   \
+    if ((mz_int16)probe_pos < far_first16)                                                        \
+    {                                                                                             \
+        if ((mz_int16)probe_pos > far_last16)                                                     \
+            return found;                                                                         \
+        goto OTHER;                                                                               \
+    }
+#define TDEFL_STEP_HIGH16(IDX, OTHER)                                                             \
+    probe_pos = d->m_next[IDX];                                                                   \
+    if ((mz_int16)probe_pos > far_last16)                                                         \
+    {                                                                                             \
+        if ((mz_int16)probe_pos < far_first16)                                                    \
+            return found;                                                                         \
+        goto OTHER;                                                                               \
+    }
+#define TDEFL_STEP_LOW(IDX, OTHER)                                                                \
+    probe_pos = d->m_next[IDX];                                                                   \
+    if ((probe_pos + far_low_neg) >= far_low_count)                                               \
+    {                                                                                             \
+        if ((probe_pos + far_high_neg) >= far_high_count)                                         \
+            return found;                                                                         \
+        goto OTHER;                                                                               \
+    }
+#define TDEFL_STEP_HIGH(IDX, OTHER)                                                               \
+    probe_pos = d->m_next[IDX];                                                                   \
+    if ((probe_pos + far_high_neg) >= far_high_count)                                             \
+    {                                                                                             \
+        if ((probe_pos + far_low_neg) >= far_low_count)                                           \
+            return found;                                                                         \
+        goto OTHER;                                                                               \
+    }
+/* The two bytes of the link at match_len - 1, as TDEFL_PROBE_TAIL, with the hint that a candidate is
+   seldom found. */
+#define TDEFL_PROBE_TAIL_LONG(OFFSET)                                                             \
+    memcpy(&w, pTail + (probe_pos - OFFSET), sizeof(w));                                          \
+    if (TDEFL_UNLIKELY(w == c01))                                                                 \
+        break;
+/* What the functions of the general search declare and read first, the same in all. */
+#if TDEFL_FIND_MATCH_64BIT
+#define TDEFL_LONG_STR8 mz_uint64 str8, cand8;
+#define TDEFL_LONG_READ_STR8 memcpy(&str8, d->m_dict + pos, sizeof(str8));
+#else
+#define TDEFL_LONG_STR8
+#define TDEFL_LONG_READ_STR8
+#endif
+#define TDEFL_LONG_SETUP                                                                          \
+    const mz_uint lookahead_pos = max_dist - dist_base;                                           \
+    const mz_uint pos = lookahead_pos & TDEFL_LZ_DICT_SIZE_MASK;                                  \
+    mz_uint dist, probe_len, found = 0;                                                           \
+    mz_uint num_probes_left = state >> 16;                                                        \
+    size_t probe_pos = state & 0xFFFF;                                                            \
+    mz_uint match_len = (mz_uint)(pTail - d->m_dict) + 1;                                         \
+    mz_uint16 c01, w;                                                                             \
+    TDEFL_LONG_STR8
+#define TDEFL_LONG_READ                                                                           \
+    MZ_ASSERT(max_dist < TDEFL_LZ_DICT_SIZE);                                                     \
+    memcpy(&c01, pTail + pos, sizeof(c01));                                                       \
+    TDEFL_LONG_READ_STR8
+/* The loop as before, entered at its first candidate, which tdefl_find_match_first found: ENTRY is
+   the label of that entry, or an empty statement in the second loop of a walk ("high", "old"), which
+   is entered through its links only. STEP is the walk's link, OFFSET the walk's (see
+   TDEFL_PROBE_TAIL). OWN and OTHER name the labels of the three links of this loop and of the other
+   loop of the walk, one name per link, for the two loops that hand a link to each other. After a
+   candidate (the end of the outer loop's body, and each "continue" of TDEFL_CANDIDATE_LENGTH), the
+   test of the budget and the first link are made at the top of the outer loop, as the inner loop
+   makes them, and the inner loop is joined after its first link. */
+#define TDEFL_PROBE_LOOP(STEP, OFFSET, ENTRY, OWN1, OWN2, OWN3, OTHER1, OTHER2, OTHER3) \
+    for (;;)                                                                                      \
+    {                                                                                             \
+        if (--num_probes_left == 0)                                                               \
+            return found;                                                                         \
+        STEP(probe_pos & TDEFL_LZ_DICT_SIZE_MASK, OTHER1)                                         \
+        goto OWN1;                                                                                \
+        for (;;)                                                                                  \
+        {                                                                                         \
+            if (--num_probes_left == 0)                                                           \
+                return found;                                                                     \
+            STEP(probe_pos - OFFSET, OTHER1) OWN1: TDEFL_PROBE_TAIL_LONG(OFFSET)                   \
+            STEP(probe_pos - OFFSET, OTHER2) OWN2: TDEFL_PROBE_TAIL_LONG(OFFSET)                   \
+            STEP(probe_pos - OFFSET, OTHER3) OWN3: TDEFL_PROBE_TAIL_LONG(OFFSET)                   \
+        }                                                                                         \
+    ENTRY                                                                                         \
+        TDEFL_CANDIDATE_LENGTH(OFFSET)                                                            \
+        match_len = probe_len;                                                                    \
+        found = (dist << 16) | probe_len;                                                         \
+        if (probe_len == max_match_len)                                                           \
+            return found;                                                                         \
+        pTail = d->m_dict + match_len - 1;                                                        \
+        memcpy(&c01, pTail + pos, sizeof(c01));                                                   \
+    }
+/* The walk "far" where L < 32768 or L - M >= 32768. The search is entered in the loop that reads
+   through the masked position ("low"), with the masked position of its first candidate, whichever
+   range that link was in: the next link gets both tests if it needs them, as any other. */
+static TDEFL_NOINLINE mz_uint tdefl_find_match_long_wrap(const tdefl_compressor *d, mz_uint dist_base, mz_uint max_dist, mz_uint max_match_len, const mz_uint8 *pTail, mz_uint state)
+{
+    TDEFL_LONG_SETUP
+    const size_t far_last = (mz_uint16)lookahead_pos;
+    const size_t far_first = far_last - max_dist;
+    const size_t far_low_neg = (size_t)max_dist - far_last;
+    const size_t far_low_count = (far_first >= 32768U) ? 0 : (((far_last < 32767U) ? far_last : 32767U) + far_low_neg + 1U);
+    const size_t far_high_neg = (far_first > 32768U) ? far_low_neg : (size_t)0 - 32768U;
+    const size_t far_high_count = (far_last < 32768U) ? 0 : (far_last + far_high_neg + 1U);
+    TDEFL_LONG_READ
+    goto tdefl_candidate_wlow;
+    TDEFL_PROBE_LOOP(TDEFL_STEP_LOW, 0U, tdefl_candidate_wlow:, tdefl_wl1, tdefl_wl2, tdefl_wl3, tdefl_wh1, tdefl_wh2, tdefl_wh3)
+    TDEFL_PROBE_LOOP(TDEFL_STEP_HIGH, 32768U, ;, tdefl_wh1, tdefl_wh2, tdefl_wh3, tdefl_wl1, tdefl_wl2, tdefl_wl3)
+}
+
+/* The walk "far" where L - M < 32768 <= L: entered as the one above. Task miniz-0051: it is handed
+   the two bounds the loops of tdefl_find_match_first keep, far_first = L - M and far_pos = L, of
+   which it reads the 16 low bits only, and finds max_dist = M again from them (M < 32768), and a
+   dist_base that gives it back the 16 low bits of lookahead_pos, the only ones the search reads (L,
+   L - M, and the masked position of the string). */
+static TDEFL_NOINLINE mz_uint tdefl_find_match_long_far(const tdefl_compressor *d, mz_uint far_first, mz_uint far_pos, mz_uint max_match_len, const mz_uint8 *pTail, mz_uint state)
+{
+    const mz_uint max_dist = (mz_uint16)(far_pos - far_first), dist_base = max_dist - far_pos;
+    TDEFL_LONG_SETUP
+    const mz_int16 far_last16 = (mz_int16)(mz_uint16)lookahead_pos;
+    const mz_int16 far_first16 = (mz_int16)(mz_uint16)(lookahead_pos - max_dist);
+    TDEFL_LONG_READ
+    goto tdefl_candidate_low;
+    TDEFL_PROBE_LOOP(TDEFL_STEP_LOW16, 0U, tdefl_candidate_low:, tdefl_ll1, tdefl_ll2, tdefl_ll3, tdefl_lh1, tdefl_lh2, tdefl_lh3)
+    TDEFL_PROBE_LOOP(TDEFL_STEP_HIGH16, 32768U, ;, tdefl_lh1, tdefl_lh2, tdefl_lh3, tdefl_ll1, tdefl_ll2, tdefl_ll3)
+}
+
+/* Task miniz-0051: the walk of L <= M only. tdefl_find_match_first knows which walk the search is in
+   and hands it on to that walk's function itself (this one, tdefl_find_match_long_far or
+   tdefl_find_match_long_wrap, chosen as they were chosen here): no function stands between them.
+   Only the 16 low bits of lookahead_pos are read here (L, and the masked position of the string). */
+static TDEFL_NOINLINE mz_uint tdefl_find_match_long(const tdefl_compressor *d, size_t near_old, size_t near_recent, mz_uint max_match_len, const mz_uint8 *pTail, mz_uint state)
+{
+    /* It is handed the two bounds the loops of tdefl_find_match_first keep, near_recent = L and
+       near_old = 65536 + L - M, and finds max_dist = M and a dist_base of M - L again from them. */
+    const mz_uint max_dist = 65536U + (mz_uint)near_recent - (mz_uint)near_old, dist_base = max_dist - (mz_uint)near_recent;
+    MZ_ASSERT((mz_uint16)(max_dist - dist_base) <= max_dist);
+    {
+        /* The walk of L <= M: two versions of the same loop, entered in the one that reads through the
+           masked position ("recent"), as the walk "far" is in its own. */
+        TDEFL_LONG_SETUP
+        const size_t chain_recent = (mz_uint16)lookahead_pos;
+        const size_t chain_old = (size_t)65536U + chain_recent - max_dist;
+        TDEFL_LONG_READ
+        goto tdefl_candidate_recent;
+        TDEFL_PROBE_LOOP(TDEFL_STEP_RECENT, 0U, tdefl_candidate_recent:, tdefl_lr1, tdefl_lr2, tdefl_lr3, tdefl_lo1, tdefl_lo2, tdefl_lo3)
+        TDEFL_PROBE_LOOP(TDEFL_STEP_OLD, 32768U, ;, tdefl_lo1, tdefl_lo2, tdefl_lo3, tdefl_lr1, tdefl_lr2, tdefl_lr3)
+    }
+#undef TDEFL_LONG_READ
+#undef TDEFL_LONG_SETUP
+#undef TDEFL_LONG_READ_STR8
+#undef TDEFL_LONG_STR8
+#undef TDEFL_PROBE_LOOP
+#undef TDEFL_PROBE_TAIL_LONG
+#undef TDEFL_STEP_HIGH
+#undef TDEFL_STEP_LOW
+#undef TDEFL_CANDIDATE_LENGTH
+}
+
+/* Task miniz-0044: the start of the general search, up to its first candidate. Most searches at level 6
+   have none (about two in three): they end here, in a function whose loop needs no register that a
+   call must save, and so pays for none. On a candidate, it hands the search on to
+   tdefl_find_match_long, at that candidate, with the budget left (state, below), and returns what it
+   returns. Same probes, in the same order, with the same budget and the same comparisons as before.
+   The caller made the first probe's test of the end of the chain: probe_pos is the first link, which
+   that test let through. Masked, it is probed here with no test of its own; where L <= M, in the loop
+   of the walk "recent", which reads through the masked position, whichever range the link was in.
+   The first test of the budget is known to be false (a budget of 3 or more), so the budget is
+   decremented once at the start and the loop is entered after both. The state handed on is
+   (num_probes_left << 16) | the candidate's masked position (below 32768; a budget is at most
+   1 + (0xFFF + 2) / 3 = 1366). tdefl_find_match_long takes dist_base and pTail, from which it finds
+   lookahead_pos (its 16 low bits) and match_len again, so that this loop keeps neither. The links
+   are walked as in tdefl_find_match_long (task miniz-0050, above). */
+/* The loop of tdefl_find_match_first and of tdefl_find_match_first_wrap, entered at ENTRY, after the
+   first test of the budget and the first link. */
+#define TDEFL_PROBE_LOOP(LINK, OFFSET, ENTRY, OWN1, OWN2, OWN3, OTHER1, OTHER2, OTHER3) \
+    for (;;)                                                                                      \
+    {                                                                                             \
+        if (--num_probes_left == 0)                                                               \
+            return found;                                                                         \
+        LINK(OWN1, OTHER1)                                                                    \
+    ENTRY                                                                                         \
+        TDEFL_PROBE_TAIL(OFFSET)                                                                  \
+        LINK(OWN2, OTHER2) TDEFL_PROBE_TAIL(OFFSET)                                           \
+        LINK(OWN3, OTHER3) TDEFL_PROBE_TAIL(OFFSET)                                           \
+    }
+/* What both declare and read first. */
+#define TDEFL_FIRST_SETUP                                                                         \
+    const mz_uint found = 0;                                                                      \
+    mz_uint num_probes_left = d->m_max_probes[match_len >= 32];                                   \
+    const mz_uint8 *const pTail = d->m_dict + match_len - 1;                                      \
+    mz_uint16 c01, w;                                                                             \
+    MZ_ASSERT((num_probes_left >= 3) && (num_probes_left < 65536));                               \
+    memcpy(&c01, pTail + (lookahead_pos & TDEFL_LZ_DICT_SIZE_MASK), sizeof(c01));                 \
+    num_probes_left--;
+
+/* Task miniz-0051: the start of the search in the walk "far" where L < 32768 or L - M >= 32768 (few
+   positions), as tdefl_find_match_first made it: a function of its own, so that the registers its
+   loop needs (the distance's base, the temporary of its test) are saved by these searches only. */
+static TDEFL_NOINLINE mz_uint tdefl_find_match_first_wrap(const tdefl_compressor *d, mz_uint lookahead_pos, mz_uint max_dist, mz_uint max_match_len, size_t match_len, size_t probe_pos)
+{
+    TDEFL_FIRST_SETUP
+    {
+        const mz_uint dist_base = max_dist - lookahead_pos;
+        const mz_uint16 max_dist16 = (mz_uint16)max_dist;
+        probe_pos &= TDEFL_LZ_DICT_SIZE_MASK;
+        goto tdefl_entry_far;
+        TDEFL_PROBE_LOOP(TDEFL_LINK_FAR, 0U, tdefl_entry_far:, tdefl_ff1, tdefl_ff2, tdefl_ff3, tdefl_ff1, tdefl_ff2, tdefl_ff3)
+        return tdefl_find_match_long_wrap(d, dist_base, max_dist, max_match_len, pTail, (num_probes_left << 16) | (mz_uint)probe_pos);
+    }
+}
+
+static TDEFL_NOINLINE mz_uint tdefl_find_match_first(const tdefl_compressor *d, mz_uint lookahead_pos, mz_uint max_dist, mz_uint max_match_len, size_t match_len, size_t probe_pos)
+{
+    if (((mz_int16)(mz_uint16)(lookahead_pos - max_dist) > 0) && ((mz_int16)(mz_uint16)lookahead_pos < 0))
+    {
+        /* Task miniz-0051: the walk "far" where L - M < 32768 <= L (nearly all of that walk), with the
+           links of tdefl_find_match_long_far: two loops, "low" and "high", one comparison per link,
+           and no instruction between the read of a link and the read of the next. The same links
+           are followed, in the same order: the two ranges are the links from L - M to L, exactly
+           (task miniz-0043, above). (mz_uint16)(L - M) is between 1 and 32767 exactly where
+           L > M and L - M < 32768: as a signed number of 16 bits it is then positive, and it is
+           negative or null everywhere else. The first link is probed in the loop "low", at its
+           masked position, whichever range it was in. The loops keep the two bounds only, as numbers
+           of 16 bits, and the general search is handed both as they are (it reads their 16 low
+           bits only). */
+        const mz_int16 far_last16 = (mz_int16)(mz_uint16)lookahead_pos;
+        const mz_int16 far_first16 = (mz_int16)(mz_uint16)(lookahead_pos - max_dist);
+        TDEFL_FIRST_SETUP
+        probe_pos &= TDEFL_LZ_DICT_SIZE_MASK;
+        goto tdefl_entry_low;
+        TDEFL_PROBE_LOOP(TDEFL_LINK_LOW16, 0U, tdefl_entry_low:, tdefl_fl1, tdefl_fl2, tdefl_fl3, tdefl_fh1, tdefl_fh2, tdefl_fh3)
+        goto tdefl_first_candidate_far;
+        TDEFL_PROBE_LOOP(TDEFL_LINK_HIGH16, 32768U, ;, tdefl_fh1, tdefl_fh2, tdefl_fh3, tdefl_fl1, tdefl_fl2, tdefl_fl3)
+    tdefl_first_candidate_far:
+        return tdefl_find_match_long_far(d, (mz_uint)(int)far_first16, (mz_uint)(int)far_last16, max_match_len, pTail, (num_probes_left << 16) | ((mz_uint)probe_pos & TDEFL_LZ_DICT_SIZE_MASK));
+    }
+    else if ((mz_uint16)lookahead_pos <= max_dist)
+    {
+        /* The two loops keep chain_recent (L) and chain_old (65536 + L - M) only, and
+           tdefl_find_match_long is handed both (task miniz-0051). */
+        const size_t chain_recent = (mz_uint16)lookahead_pos;
+        const size_t chain_old = (size_t)65536U + chain_recent - max_dist;
+        TDEFL_FIRST_SETUP
+        probe_pos &= TDEFL_LZ_DICT_SIZE_MASK;
+        goto tdefl_entry_recent;
+        TDEFL_PROBE_LOOP(TDEFL_LINK_RECENT, 0U, tdefl_entry_recent:, tdefl_fr1, tdefl_fr2, tdefl_fr3, tdefl_fo1, tdefl_fo2, tdefl_fo3)
+        goto tdefl_first_candidate;
+        TDEFL_PROBE_LOOP(TDEFL_LINK_OLD, 32768U, ;, tdefl_fo1, tdefl_fo2, tdefl_fo3, tdefl_fr1, tdefl_fr2, tdefl_fr3)
+    tdefl_first_candidate:
+        return tdefl_find_match_long(d, chain_old, chain_recent, max_match_len, pTail, (num_probes_left << 16) | ((mz_uint)probe_pos & TDEFL_LZ_DICT_SIZE_MASK));
+    }
+    /* The other positions of the walk "far" (L < 32768, or L - M >= 32768). */
+    return tdefl_find_match_first_wrap(d, lookahead_pos, max_dist, max_match_len, match_len, probe_pos);
+#undef TDEFL_FIRST_SETUP
+#undef TDEFL_PROBE_LOOP
+#undef TDEFL_PROBE_TAIL
+#undef TDEFL_LINK_HIGH16
+#undef TDEFL_LINK_LOW16
+#undef TDEFL_STEP_HIGH16
+#undef TDEFL_STEP_LOW16
+#undef TDEFL_LINK_OLD
+#undef TDEFL_STEP_OLD
+#undef TDEFL_LINK_RECENT
+#undef TDEFL_STEP_RECENT
+#undef TDEFL_LINK_FAR
+#undef TDEFL_UNLIKELY
+}
+
+/* Task miniz-0045: long_budget is nonzero only where both budgets of d->m_max_probes are known to be 3 or more
+   (see tdefl_compress_normal): the test of the budget is then known to be true, and is left out. */
+static MZ_FORCEINLINE void tdefl_find_match(tdefl_compressor *d, mz_uint lookahead_pos, mz_uint max_dist, mz_uint max_match_len, mz_uint *pMatch_dist, mz_uint *pMatch_len, const mz_uint long_budget)
+{
+    mz_uint dist, pos, match_len = *pMatch_len, probe_pos, next_probe_pos, probe_len;
+    mz_uint num_probes_left;
     /* pTail pointe sur m_dict + match_len - 1 : les deux octets de fin de correspondance (positions
        match_len - 1 et match_len) se lisent en une fois par memcpy, sans calcul d'indice par sonde.
        L'égalité de deux mots lus de la même façon équivaut à celle des deux octets, quel que soit
        le boutisme ; ce sont les mêmes octets que lisait la version octet par octet (match_len >= 1). */
-    const mz_uint8 *s = d->m_dict + pos, *p, *q, *pTail = d->m_dict + match_len - 1;
+    const mz_uint8 *pTail;
     mz_uint16 c01, w;
-    memcpy(&c01, pTail + pos, sizeof(c01));
     MZ_ASSERT(max_match_len <= TDEFL_MAX_MATCH_LEN);
     if (max_match_len <= match_len)
         return;
-    for (;;)
+    num_probes_left = d->m_max_probes[match_len >= 32];
+    /* Recherche courte (tâche miniz-0038) : avec un budget de 1 ou 2 (niveau 1), la recherche générale
+       fait au plus trois sondes et au plus une comparaison, après laquelle le budget est épuisé. Mêmes
+       sondes, dans le même ordre, et même comparaison, écrites en ligne droite : la mise en place de
+       la recherche générale (tdefl_find_match_long) n'est payée que par les budgets plus grands. */
+    if ((long_budget) || ((num_probes_left - 1U) > 1U))
     {
-        for (;;)
+        mz_uint found;
+#if defined(__GNUC__) || defined(__clang__)
+        /* The probes wait on memory more than on instructions: m_next and m_dict do not fit the first
+           cache together, and each probe's address comes from the one before. The search of the next
+           position cannot start before this one ends, but the start of its chain is known now:
+           position lookahead_pos + 1 is in the chains as soon as the lookahead holds 4 bytes (the last
+           position inserted is lookahead_pos + lookahead_size - 3), so its m_next is written, and so
+           is the m_next of the position it names (an earlier position, or 0). Ask, while this search
+           runs, for the lines the first probes of the next one read: the first link's m_next and
+           m_dict, and the second link's m_next. Hints only, which change no result. */
+        if (max_match_len > TDEFL_MIN_MATCH_LEN)
         {
-            if (--num_probes_left == 0)
+            const size_t next_first = d->m_next[(lookahead_pos + 1) & TDEFL_LZ_DICT_SIZE_MASK] & TDEFL_LZ_DICT_SIZE_MASK;
+            __builtin_prefetch(&d->m_next[next_first]);
+            __builtin_prefetch(d->m_dict + next_first);
+            __builtin_prefetch(&d->m_next[d->m_next[next_first] & TDEFL_LZ_DICT_SIZE_MASK]);
+        }
+#endif
+        {
+            /* Task miniz-0044: the first probe's test of the end of the chain, made here, as the general
+               search made it (the test of the budget before it is known to be false): about one search
+               in four at level 6 ends on it, and then pays for no call. */
+            const mz_uint first = d->m_next[lookahead_pos & TDEFL_LZ_DICT_SIZE_MASK];
+            if ((!first) || ((mz_uint16)(lookahead_pos - first) > max_dist))
                 return;
-#define TDEFL_PROBE                                                                               \
+            found = tdefl_find_match_first(d, lookahead_pos, max_dist, max_match_len, match_len, first);
+        }
+        if (found)
+        {
+            *pMatch_dist = found >> 16;
+            *pMatch_len = found & 0xFFFF;
+        }
+        return;
+    }
+    if (num_probes_left == 1)
+        return;
+    probe_pos = pos = lookahead_pos & TDEFL_LZ_DICT_SIZE_MASK;
+    pTail = d->m_dict + match_len - 1;
+    memcpy(&c01, pTail + pos, sizeof(c01));
+#define TDEFL_PROBE(TROUVE)                                                                       \
     next_probe_pos = d->m_next[probe_pos];                                                        \
     if ((!next_probe_pos) || ((dist = (mz_uint16)(lookahead_pos - next_probe_pos)) > max_dist))   \
         return;                                                                                   \
     probe_pos = next_probe_pos & TDEFL_LZ_DICT_SIZE_MASK;                                         \
     memcpy(&w, pTail + probe_pos, sizeof(w));                                                     \
     if (w == c01)                                                                                 \
-        break;
-            TDEFL_PROBE;
-            TDEFL_PROBE;
-            TDEFL_PROBE;
-        }
-        if (!dist)
-            break;
-        p = s;
-        q = d->m_dict + probe_pos;
+        TROUVE;
+    TDEFL_PROBE(goto candidat_court);
+    TDEFL_PROBE(goto candidat_court);
+    TDEFL_PROBE(goto candidat_court);
+    return;
+candidat_court:
 #if TDEFL_FIND_MATCH_64BIT
-        probe_len = 0;
+    /* Task miniz-0053: the candidate's first 8 bytes are compared with the string's here, in a straight
+       line, as the general search compares them (TDEFL_CANDIDATE_LENGTH): about four comparisons in five
+       at level 1 end in that word, and then pay for nothing of tdefl_match_length's loop (its bound,
+       its counter, its two pointers). If the words differ, at byte n < 8, under a ceiling of 8 or more,
+       the common length is n, as tdefl_match_length would say, and the distance is not null (a string
+       does not differ from itself): the test of a null distance is left to the candidates whose 8
+       bytes are equal. For those, tdefl_match_length compares what follows the 8 bytes, under what is
+       left of the ceiling: the same words and the same bytes as before, and the same length (8 more
+       than it returns). Under a ceiling below 8, the comparison is the one of before. Both reads of
+       8 bytes stay inside m_dict (a masked position is below 32768, and m_dict holds 257 bytes more).
+       The hint says which way the first word usually goes; it changes no result. */
+    if (max_match_len >= 8)
+    {
+        mz_uint64 str8, cand8;
+        memcpy(&str8, d->m_dict + pos, sizeof(str8));
+        memcpy(&cand8, d->m_dict + probe_pos, sizeof(cand8));
+        cand8 ^= str8;
+        if (__builtin_expect(cand8 != 0, 1))
+            probe_len = (mz_uint)__builtin_ctzll(cand8) >> 3;
+        else
         {
-            mz_uint trouve = 0;
-            while (!trouve && (max_match_len - probe_len) >= 8)
-            {
-                mz_uint64 wp, wq, x;
-                memcpy(&wp, p, sizeof(wp));
-                memcpy(&wq, q, sizeof(wq));
-                x = wp ^ wq;
-                if (x)
-                {
-                    probe_len += (mz_uint)(__builtin_ctzll(x) >> 3);
-                    trouve = 1;
-                }
-                else
-                {
-                    p += 8;
-                    q += 8;
-                    probe_len += 8;
-                }
-            }
-            if (!trouve)
-                while ((probe_len < max_match_len) && (*p == *q))
-                {
-                    p++;
-                    q++;
-                    probe_len++;
-                }
-        }
-#else
-        for (probe_len = 0; probe_len < max_match_len; probe_len++)
-            if (*p++ != *q++)
-                break;
-#endif
-        if (probe_len > match_len)
-        {
-            *pMatch_dist = dist;
-            if ((*pMatch_len = match_len = probe_len) == max_match_len)
+            if (!dist)
                 return;
-            pTail = d->m_dict + match_len - 1;
-            memcpy(&c01, pTail + pos, sizeof(c01));
+            probe_len = 8 + tdefl_match_length(d->m_dict + pos + 8, d->m_dict + probe_pos + 8, max_match_len - 8);
         }
     }
+    else
+#endif
+    {
+        if (!dist)
+            return;
+        probe_len = tdefl_match_length(d->m_dict + pos, d->m_dict + probe_pos, max_match_len);
+    }
+    if (probe_len > match_len)
+    {
+        *pMatch_dist = dist;
+        *pMatch_len = probe_len;
+    }
+#undef TDEFL_PROBE
 }
 #endif /* MINIZ_USE_UNALIGNED_LOADS_AND_STORES */
 
@@ -1127,40 +1805,50 @@ static MZ_FORCEINLINE void tdefl_find_match(tdefl_compressor *d, mz_uint lookahe
     }
 #endif /* MINIZ_USE_UNALIGNED_LOADS_AND_STORES && MINIZ_LITTLE_ENDIAN */
 
-    static MZ_FORCEINLINE void tdefl_record_literal(tdefl_compressor *d, mz_uint8 lit)
+    /* Task miniz-0019: the write position in m_lz_code_buf, the flag byte being filled and the count of flags
+       left in it belong to tdefl_compress_normal, which keeps them in local variables (tdefl_lz_state) between
+       two calls of tdefl_flush_block and copies them back into d before each of them and where it returns. */
+    typedef struct
+    {
+        mz_uint8 *m_pLZ_code_buf, *m_pLZ_flags;
+        mz_uint m_num_flags_left;
+    } tdefl_lz_state;
+
+    static MZ_FORCEINLINE void tdefl_record_literal(tdefl_compressor *d, tdefl_lz_state *lz, mz_uint8 lit)
     {
         d->m_total_lz_bytes++;
-        *d->m_pLZ_code_buf++ = lit;
-        *d->m_pLZ_flags = (mz_uint8)(*d->m_pLZ_flags >> 1);
-        if (--d->m_num_flags_left == 0)
+        *lz->m_pLZ_code_buf++ = lit;
+        *lz->m_pLZ_flags = (mz_uint8)(*lz->m_pLZ_flags >> 1);
+        if (--lz->m_num_flags_left == 0)
         {
-            d->m_num_flags_left = 8;
-            d->m_pLZ_flags = d->m_pLZ_code_buf++;
+            lz->m_num_flags_left = 8;
+            lz->m_pLZ_flags = lz->m_pLZ_code_buf++;
         }
         d->m_huff_count[0][lit]++;
     }
 
-    static MZ_FORCEINLINE void tdefl_record_match(tdefl_compressor *d, mz_uint match_len, mz_uint match_dist)
+    static MZ_FORCEINLINE void tdefl_record_match(tdefl_compressor *d, tdefl_lz_state *lz, mz_uint match_len, mz_uint match_dist)
     {
         mz_uint32 s0, s1;
+        mz_uint8 *pLZ_code_buf = lz->m_pLZ_code_buf;
 
         MZ_ASSERT((match_len >= TDEFL_MIN_MATCH_LEN) && (match_dist >= 1) && (match_dist <= TDEFL_LZ_DICT_SIZE));
 
         d->m_total_lz_bytes += match_len;
 
-        d->m_pLZ_code_buf[0] = (mz_uint8)(match_len - TDEFL_MIN_MATCH_LEN);
-
         match_dist -= 1;
-        d->m_pLZ_code_buf[1] = (mz_uint8)(match_dist & 0xFF);
-        d->m_pLZ_code_buf[2] = (mz_uint8)(match_dist >> 8);
-        d->m_pLZ_code_buf += 3;
+        pLZ_code_buf[0] = (mz_uint8)(match_len - TDEFL_MIN_MATCH_LEN);
+        pLZ_code_buf[1] = (mz_uint8)(match_dist & 0xFF);
+        pLZ_code_buf[2] = (mz_uint8)(match_dist >> 8);
+        pLZ_code_buf += 3;
 
-        *d->m_pLZ_flags = (mz_uint8)((*d->m_pLZ_flags >> 1) | 0x80);
-        if (--d->m_num_flags_left == 0)
+        *lz->m_pLZ_flags = (mz_uint8)((*lz->m_pLZ_flags >> 1) | 0x80);
+        if (--lz->m_num_flags_left == 0)
         {
-            d->m_num_flags_left = 8;
-            d->m_pLZ_flags = d->m_pLZ_code_buf++;
+            lz->m_num_flags_left = 8;
+            lz->m_pLZ_flags = pLZ_code_buf++;
         }
+        lz->m_pLZ_code_buf = pLZ_code_buf;
 
         s0 = s_tdefl_small_dist_sym[match_dist & 511];
         s1 = s_tdefl_large_dist_sym[(match_dist >> 8) & 127];
@@ -1168,33 +1856,102 @@ static MZ_FORCEINLINE void tdefl_find_match(tdefl_compressor *d, mz_uint lookahe
         d->m_huff_count[0][s_tdefl_len_sym[match_len - TDEFL_MIN_MATCH_LEN]]++;
     }
 
-    static mz_bool tdefl_compress_normal(tdefl_compressor *d)
+/* Task miniz-0020: the smallest number of bytes in m_lz_code_buf at which tdefl_compress_normal's flush test can be
+   true. That test is (n > TDEFL_LZ_CODE_BUF_SIZE - 8) || ((t > 31 * 1024) && (((n * 115) >> 7) >= t || raw)), with n
+   the bytes in the buffer and t = m_total_lz_bytes. Its first term needs n >= TDEFL_LZ_CODE_BUF_SIZE - 7. The
+   second needs t >= 31 * 1024 + 1 and n * 115 >= t * 128, hence n >= ceil((31 * 1024 + 1) * 128 / 115) = 35334. With
+   TDEFL_FORCE_ALL_RAW_BLOCKS (raw), tdefl_compress_normal looks for no match and records literals only: n is then
+   t + t / 8 + 1 (one flag byte per 8 literals, the first one allocated ahead), which is >= 35713 once t > 31 * 1024.
+   Below this bound the test is false, so one comparison settles it; the flushes happen at the same symbols. */
+#define TDEFL_LZ_FLUSH_MIN_CODE_BYTES MZ_MIN(TDEFL_LZ_CODE_BUF_SIZE - 7, ((31 * 1024 + 1) * 128 + 114) / 115)
+
+    /* Task miniz-0045: the body of tdefl_compress_normal, with d->m_flags and d->m_greedy_parsing as parameters;
+       tdefl_compress_normal below calls it in two places, see there. */
+    static MZ_FORCEINLINE mz_bool tdefl_compress_normal_body(tdefl_compressor *d, const mz_uint flags, const mz_uint greedy_parsing, const mz_uint long_budget)
     {
         const mz_uint8 *pSrc = d->m_pSrc;
         size_t src_buf_left = d->m_src_buf_left;
         tdefl_flush flush = d->m_flush;
+        /* Task miniz-0019: the window's three counters live in local variables, as in tdefl_compress_fast, and
+           are written back into d only where something else reads them: before tdefl_flush_block (which reads
+           m_lookahead_pos and m_dict_size, and changes neither) and where the function returns. The loop
+           stores bytes into d->m_dict and d->m_lz_code_buf, stores that may alias d itself: kept in d, each
+           counter was read again and written again at every symbol. Same values, same order, same flushes. */
+        mz_uint lookahead_pos = d->m_lookahead_pos, lookahead_size = d->m_lookahead_size, dict_size = d->m_dict_size;
+        tdefl_lz_state lz;
+        /* Task miniz-0037: the rolling hash of the last two bytes of the window is kept in a variable from one
+           iteration to the next instead of being read back from m_dict each time. TDEFL_LZ_HASH_SHIFT * 3 >=
+           TDEFL_LZ_HASH_BITS, so after the update ((hash << TDEFL_LZ_HASH_SHIFT) ^ c) & (TDEFL_LZ_HASH_SIZE - 1)
+           only the last three bytes remain in hash: the value the insertion loops leave gives, at the next update,
+           exactly what the hash recomputed from the last two bytes gave. It is computed once, below.
+           Start of the stream (or first bytes after a full flush): while the window and the lookahead hold fewer
+           than TDEFL_MIN_MATCH_LEN - 1 bytes, bytes are only copied, as before: no string is inserted before its
+           third byte. This was a path of the loop, taken until the lookahead was full; from the second byte on it
+           made the same writes, in the same order, as the general insertion loop (same position
+           m_lookahead_pos + m_lookahead_size - 2 before the byte is counted, same hash of the three bytes), which
+           now does them. Once two bytes are there they stay there until the function returns (m_dict_size is reset
+           outside it), so the loop no longer tests for it; if the source ends before the second byte, the loop
+           inserts nothing (num_bytes_to_process is 0) and hash is not used. */
+        mz_uint hash = 0;
+        /* Task miniz-0045: the lazy match held from one position to the next (its length, distance and the literal
+           at its position) lives in local variables, read from d once here and written back into d before
+           tdefl_flush_block and where the function returns. Kept in d, each was read again after every store into
+           d->m_dict, d->m_lz_code_buf or d->m_huff_count, which may alias d. */
+        mz_uint saved_match_len = d->m_saved_match_len, saved_match_dist = d->m_saved_match_dist, saved_lit = d->m_saved_lit;
+        lz.m_pLZ_code_buf = d->m_pLZ_code_buf;
+        lz.m_pLZ_flags = d->m_pLZ_flags;
+        lz.m_num_flags_left = d->m_num_flags_left;
+        while (((lookahead_size + dict_size) < (TDEFL_MIN_MATCH_LEN - 1)) && (src_buf_left))
+        {
+            mz_uint8 c = *pSrc++;
+            mz_uint dst_pos = (lookahead_pos + lookahead_size++) & TDEFL_LZ_DICT_SIZE_MASK;
+            src_buf_left--;
+            d->m_dict[dst_pos] = c;
+            if (dst_pos < (TDEFL_MAX_MATCH_LEN - 1))
+                d->m_dict[TDEFL_LZ_DICT_SIZE + dst_pos] = c;
+        }
+        if ((lookahead_size + dict_size) >= (TDEFL_MIN_MATCH_LEN - 1))
+        {
+            mz_uint ins_pos = lookahead_pos + lookahead_size - 2;
+            hash = (d->m_dict[ins_pos & TDEFL_LZ_DICT_SIZE_MASK] << TDEFL_LZ_HASH_SHIFT) ^ d->m_dict[(ins_pos + 1) & TDEFL_LZ_DICT_SIZE_MASK];
+        }
 
-        while ((src_buf_left) || ((flush) && (d->m_lookahead_size)))
+        while ((src_buf_left) || ((flush) && (lookahead_size)))
         {
             mz_uint len_to_move, cur_match_dist, cur_match_len, cur_pos;
             /* Update dictionary and hash chains. Keeps the lookahead size equal to TDEFL_MAX_MATCH_LEN. */
-            if ((d->m_lookahead_size + d->m_dict_size) >= (TDEFL_MIN_MATCH_LEN - 1))
+            mz_uint dst_pos = (lookahead_pos + lookahead_size) & TDEFL_LZ_DICT_SIZE_MASK, ins_pos = lookahead_pos + lookahead_size - 2;
+            /* Task miniz-0046: the lookahead is never longer than TDEFL_MAX_MATCH_LEN, so num_bytes_to_process below
+               is the number of bytes that fill it, and MZ_MIN(src_buf_left, num_bytes_to_process) bytes are taken in.
+               Three paths make the same writes, in the same order (byte k = 0, 1, 2...), as the general loop of the
+               last one, which is the loop of before:
+               - one byte fills the lookahead (the case after a literal or a held match, the most frequent one) and
+                 it does not fall in the mirrored start of the window: it is inserted with no loop and no count;
+               - the source holds all the bytes that fill the lookahead, and (task miniz-0013) none of them falls in
+                 the mirrored start of the window or wraps: dst_pos >= TDEFL_MAX_MATCH_LEN - 1 and
+                 dst_pos + num_bytes_to_process <= TDEFL_LZ_DICT_SIZE, written as one unsigned comparison (its right
+                 side cannot wrap, num_bytes_to_process being at most TDEFL_MAX_MATCH_LEN). Then
+                 ins_pos & TDEFL_LZ_DICT_SIZE_MASK == dst_pos - 2;
+               - anything else (start of the window, wrap, end of the source): the general loop.
+               In the first two the lookahead ends full: m_dict_size is clamped with that constant and the test that
+               leaves the loop on a lookahead not yet full, false, is not made. */
+            mz_uint num_bytes_to_process = TDEFL_MAX_MATCH_LEN - lookahead_size;
+            if ((lookahead_size == (TDEFL_MAX_MATCH_LEN - 1)) && (dst_pos >= (TDEFL_MAX_MATCH_LEN - 1)) && (src_buf_left))
             {
-                mz_uint dst_pos = (d->m_lookahead_pos + d->m_lookahead_size) & TDEFL_LZ_DICT_SIZE_MASK, ins_pos = d->m_lookahead_pos + d->m_lookahead_size - 2;
-                size_t hash = (d->m_dict[ins_pos & TDEFL_LZ_DICT_SIZE_MASK] << TDEFL_LZ_HASH_SHIFT) ^ d->m_dict[(ins_pos + 1) & TDEFL_LZ_DICT_SIZE_MASK];
-                mz_uint num_bytes_to_process = (mz_uint)MZ_MIN(src_buf_left, TDEFL_MAX_MATCH_LEN - d->m_lookahead_size);
-                src_buf_left -= num_bytes_to_process;
-                d->m_lookahead_size += num_bytes_to_process;
-                if ((dst_pos >= (TDEFL_MAX_MATCH_LEN - 1)) && ((dst_pos + num_bytes_to_process) <= TDEFL_LZ_DICT_SIZE))
-                {
-                    /* Cas courant (tâche miniz-0013) : ni dst_pos ni ins_pos ne reviennent au début de la
-                       fenêtre, et aucun octet ne tombe dans la copie miroir (dst_pos >= TDEFL_MAX_MATCH_LEN - 1),
-                       donc ins_pos & TDEFL_LZ_DICT_SIZE_MASK == dst_pos - 2. Mêmes écritures, dans le même
-                       ordre (octet k = 0, 1, 2…), que la boucle générale ci-dessous, sans masque ni test
-                       par octet ; boucle déroulée par deux, l'octet impair éventuel passe en premier. */
-                    mz_uint8 *pDst = d->m_dict + dst_pos;
-                    mz_uint16 *pNext = d->m_next + (dst_pos - 2);
-                    size_t i = num_bytes_to_process & 1;
+                mz_uint8 c = *pSrc++;
+                src_buf_left--;
+                lookahead_size = TDEFL_MAX_MATCH_LEN;
+                d->m_dict[dst_pos] = c;
+                hash = ((hash << TDEFL_LZ_HASH_SHIFT) ^ c) & (TDEFL_LZ_HASH_SIZE - 1);
+                d->m_next[dst_pos - 2] = d->m_hash[hash];
+                d->m_hash[hash] = (mz_uint16)(ins_pos);
+                dict_size = MZ_MIN(TDEFL_LZ_DICT_SIZE - TDEFL_MAX_MATCH_LEN, dict_size);
+            }
+            else if ((src_buf_left >= num_bytes_to_process) && ((dst_pos - (TDEFL_MAX_MATCH_LEN - 1)) <= ((TDEFL_LZ_DICT_SIZE - (TDEFL_MAX_MATCH_LEN - 1)) - num_bytes_to_process)))
+            {
+                mz_uint8 *pDst = d->m_dict + dst_pos;
+                mz_uint16 *pNext = d->m_next + (dst_pos - 2);
+                size_t i = num_bytes_to_process & 1;
 #define TDEFL_INSERT_BYTE(k)                                                   \
     do                                                                         \
     {                                                                          \
@@ -1204,69 +1961,56 @@ static MZ_FORCEINLINE void tdefl_find_match(tdefl_compressor *d, mz_uint lookahe
         pNext[k] = d->m_hash[hash];                                            \
         d->m_hash[hash] = (mz_uint16)(ins_pos + (k));                          \
     } MZ_MACRO_END
-                    if (i)
-                        TDEFL_INSERT_BYTE(0);
-                    for (; i < num_bytes_to_process; i += 2)
-                    {
-                        TDEFL_INSERT_BYTE(i);
-                        TDEFL_INSERT_BYTE(i + 1);
-                    }
-#undef TDEFL_INSERT_BYTE
-                    if (num_bytes_to_process)
-                        pSrc += num_bytes_to_process;
-                }
-                else
+                src_buf_left -= num_bytes_to_process;
+                lookahead_size = TDEFL_MAX_MATCH_LEN;
+                if (i)
+                    TDEFL_INSERT_BYTE(0);
+                for (; i < num_bytes_to_process; i += 2)
                 {
-                    const mz_uint8 *pSrc_end = pSrc ? pSrc + num_bytes_to_process : NULL;
-                    while (pSrc != pSrc_end)
-                    {
-                        mz_uint8 c = *pSrc++;
-                        d->m_dict[dst_pos] = c;
-                        if (dst_pos < (TDEFL_MAX_MATCH_LEN - 1))
-                            d->m_dict[TDEFL_LZ_DICT_SIZE + dst_pos] = c;
-                        hash = ((hash << TDEFL_LZ_HASH_SHIFT) ^ c) & (TDEFL_LZ_HASH_SIZE - 1);
-                        d->m_next[ins_pos & TDEFL_LZ_DICT_SIZE_MASK] = d->m_hash[hash];
-                        d->m_hash[hash] = (mz_uint16)(ins_pos);
-                        dst_pos = (dst_pos + 1) & TDEFL_LZ_DICT_SIZE_MASK;
-                        ins_pos++;
-                    }
+                    TDEFL_INSERT_BYTE(i);
+                    TDEFL_INSERT_BYTE(i + 1);
                 }
+#undef TDEFL_INSERT_BYTE
+                if (num_bytes_to_process)
+                    pSrc += num_bytes_to_process;
+                dict_size = MZ_MIN(TDEFL_LZ_DICT_SIZE - TDEFL_MAX_MATCH_LEN, dict_size);
             }
             else
             {
-                while ((src_buf_left) && (d->m_lookahead_size < TDEFL_MAX_MATCH_LEN))
+                const mz_uint8 *pSrc_end;
+                num_bytes_to_process = (mz_uint)MZ_MIN(src_buf_left, num_bytes_to_process);
+                src_buf_left -= num_bytes_to_process;
+                lookahead_size += num_bytes_to_process;
+                pSrc_end = pSrc ? pSrc + num_bytes_to_process : NULL;
+                while (pSrc != pSrc_end)
                 {
                     mz_uint8 c = *pSrc++;
-                    mz_uint dst_pos = (d->m_lookahead_pos + d->m_lookahead_size) & TDEFL_LZ_DICT_SIZE_MASK;
-                    src_buf_left--;
                     d->m_dict[dst_pos] = c;
                     if (dst_pos < (TDEFL_MAX_MATCH_LEN - 1))
                         d->m_dict[TDEFL_LZ_DICT_SIZE + dst_pos] = c;
-                    if ((++d->m_lookahead_size + d->m_dict_size) >= TDEFL_MIN_MATCH_LEN)
-                    {
-                        mz_uint ins_pos = d->m_lookahead_pos + (d->m_lookahead_size - 1) - 2;
-                        mz_uint hash = ((d->m_dict[ins_pos & TDEFL_LZ_DICT_SIZE_MASK] << (TDEFL_LZ_HASH_SHIFT * 2)) ^ (d->m_dict[(ins_pos + 1) & TDEFL_LZ_DICT_SIZE_MASK] << TDEFL_LZ_HASH_SHIFT) ^ c) & (TDEFL_LZ_HASH_SIZE - 1);
-                        d->m_next[ins_pos & TDEFL_LZ_DICT_SIZE_MASK] = d->m_hash[hash];
-                        d->m_hash[hash] = (mz_uint16)(ins_pos);
-                    }
+                    hash = ((hash << TDEFL_LZ_HASH_SHIFT) ^ c) & (TDEFL_LZ_HASH_SIZE - 1);
+                    d->m_next[ins_pos & TDEFL_LZ_DICT_SIZE_MASK] = d->m_hash[hash];
+                    d->m_hash[hash] = (mz_uint16)(ins_pos);
+                    dst_pos = (dst_pos + 1) & TDEFL_LZ_DICT_SIZE_MASK;
+                    ins_pos++;
                 }
+                dict_size = MZ_MIN(TDEFL_LZ_DICT_SIZE - lookahead_size, dict_size);
+                if ((!flush) && (lookahead_size < TDEFL_MAX_MATCH_LEN))
+                    break;
             }
-            d->m_dict_size = MZ_MIN(TDEFL_LZ_DICT_SIZE - d->m_lookahead_size, d->m_dict_size);
-            if ((!flush) && (d->m_lookahead_size < TDEFL_MAX_MATCH_LEN))
-                break;
 
             /* Simple lazy/greedy parsing state machine. */
             len_to_move = 1;
             cur_match_dist = 0;
-            cur_match_len = d->m_saved_match_len ? d->m_saved_match_len : (TDEFL_MIN_MATCH_LEN - 1);
-            cur_pos = d->m_lookahead_pos & TDEFL_LZ_DICT_SIZE_MASK;
-            if (d->m_flags & (TDEFL_RLE_MATCHES | TDEFL_FORCE_ALL_RAW_BLOCKS))
+            cur_match_len = saved_match_len ? saved_match_len : (TDEFL_MIN_MATCH_LEN - 1);
+            cur_pos = lookahead_pos & TDEFL_LZ_DICT_SIZE_MASK;
+            if (flags & (TDEFL_RLE_MATCHES | TDEFL_FORCE_ALL_RAW_BLOCKS))
             {
-                if ((d->m_dict_size) && (!(d->m_flags & TDEFL_FORCE_ALL_RAW_BLOCKS)))
+                if ((dict_size) && (!(flags & TDEFL_FORCE_ALL_RAW_BLOCKS)))
                 {
                     mz_uint8 c = d->m_dict[(cur_pos - 1) & TDEFL_LZ_DICT_SIZE_MASK];
                     cur_match_len = 0;
-                    while (cur_match_len < d->m_lookahead_size)
+                    while (cur_match_len < lookahead_size)
                     {
                         if (d->m_dict[cur_pos + cur_match_len] != c)
                             break;
@@ -1280,70 +2024,116 @@ static MZ_FORCEINLINE void tdefl_find_match(tdefl_compressor *d, mz_uint lookahe
             }
             else
             {
-                tdefl_find_match(d, d->m_lookahead_pos, d->m_dict_size, d->m_lookahead_size, &cur_match_dist, &cur_match_len);
+                tdefl_find_match(d, lookahead_pos, dict_size, lookahead_size, &cur_match_dist, &cur_match_len, long_budget);
             }
-            if (((cur_match_len == TDEFL_MIN_MATCH_LEN) && (cur_match_dist >= 8U * 1024U)) || (cur_pos == cur_match_dist) || ((d->m_flags & TDEFL_FILTER_MATCHES) && (cur_match_len <= 5)))
+            /* Task miniz-0045: a match was found exactly when cur_match_dist is nonzero (tdefl_find_match and the RLE
+               search set both, or neither). Without one, cur_match_len is still its first value (the held match's
+               length, or TDEFL_MIN_MATCH_LEN - 1), or 0 if the test below cleared it: it is then never greater than
+               saved_match_len, and the choice is the same whatever the test below decides. So both tests start by
+               asking whether there is a match: the path without one reads neither cur_match_len nor cur_pos. */
+            if ((cur_match_dist) && (((cur_match_len == TDEFL_MIN_MATCH_LEN) && (cur_match_dist >= 8U * 1024U)) || (cur_pos == cur_match_dist) || ((flags & TDEFL_FILTER_MATCHES) && (cur_match_len <= 5))))
             {
                 cur_match_dist = cur_match_len = 0;
             }
-            if (d->m_saved_match_len)
+            if (saved_match_len)
             {
-                if (cur_match_len > d->m_saved_match_len)
+                if ((cur_match_dist) && (cur_match_len > saved_match_len))
                 {
-                    tdefl_record_literal(d, (mz_uint8)d->m_saved_lit);
+                    tdefl_record_literal(d, &lz, (mz_uint8)saved_lit);
                     if (cur_match_len >= 128)
                     {
-                        tdefl_record_match(d, cur_match_len, cur_match_dist);
-                        d->m_saved_match_len = 0;
+                        tdefl_record_match(d, &lz, cur_match_len, cur_match_dist);
+                        saved_match_len = 0;
                         len_to_move = cur_match_len;
                     }
                     else
                     {
-                        d->m_saved_lit = d->m_dict[cur_pos];
-                        d->m_saved_match_dist = cur_match_dist;
-                        d->m_saved_match_len = cur_match_len;
+                        saved_lit = d->m_dict[cur_pos];
+                        saved_match_dist = cur_match_dist;
+                        saved_match_len = cur_match_len;
                     }
                 }
                 else
                 {
-                    tdefl_record_match(d, d->m_saved_match_len, d->m_saved_match_dist);
-                    len_to_move = d->m_saved_match_len - 1;
-                    d->m_saved_match_len = 0;
+                    tdefl_record_match(d, &lz, saved_match_len, saved_match_dist);
+                    len_to_move = saved_match_len - 1;
+                    saved_match_len = 0;
                 }
             }
             else if (!cur_match_dist)
-                tdefl_record_literal(d, d->m_dict[MZ_MIN(cur_pos, sizeof(d->m_dict) - 1)]);
-            else if ((d->m_greedy_parsing) || (d->m_flags & TDEFL_RLE_MATCHES) || (cur_match_len >= 128))
+                tdefl_record_literal(d, &lz, d->m_dict[MZ_MIN(cur_pos, sizeof(d->m_dict) - 1)]);
+            else if ((greedy_parsing) || (flags & TDEFL_RLE_MATCHES) || (cur_match_len >= 128))
             {
-                tdefl_record_match(d, cur_match_len, cur_match_dist);
+                tdefl_record_match(d, &lz, cur_match_len, cur_match_dist);
                 len_to_move = cur_match_len;
             }
             else
             {
-                d->m_saved_lit = d->m_dict[MZ_MIN(cur_pos, sizeof(d->m_dict) - 1)];
-                d->m_saved_match_dist = cur_match_dist;
-                d->m_saved_match_len = cur_match_len;
+                saved_lit = d->m_dict[MZ_MIN(cur_pos, sizeof(d->m_dict) - 1)];
+                saved_match_dist = cur_match_dist;
+                saved_match_len = cur_match_len;
             }
             /* Move the lookahead forward by len_to_move bytes. */
-            d->m_lookahead_pos += len_to_move;
-            MZ_ASSERT(d->m_lookahead_size >= len_to_move);
-            d->m_lookahead_size -= len_to_move;
-            d->m_dict_size = MZ_MIN(d->m_dict_size + len_to_move, (mz_uint)TDEFL_LZ_DICT_SIZE);
+            lookahead_pos += len_to_move;
+            MZ_ASSERT(lookahead_size >= len_to_move);
+            lookahead_size -= len_to_move;
+            /* Task miniz-0020: not clamped to TDEFL_LZ_DICT_SIZE here. Until the next iteration clamps it to
+               TDEFL_LZ_DICT_SIZE - m_lookahead_size (a smaller bound), m_dict_size is only compared with small
+               constants, which the clamp cannot change; it is clamped below wherever it leaves this loop. */
+            dict_size += len_to_move;
             /* Check if it's time to flush the current LZ codes to the internal output buffer. */
-            if ((d->m_pLZ_code_buf > &d->m_lz_code_buf[TDEFL_LZ_CODE_BUF_SIZE - 8]) ||
-                ((d->m_total_lz_bytes > 31 * 1024) && (((((mz_uint)(d->m_pLZ_code_buf - d->m_lz_code_buf) * 115) >> 7) >= d->m_total_lz_bytes) || (d->m_flags & TDEFL_FORCE_ALL_RAW_BLOCKS))))
+            if ((lz.m_pLZ_code_buf > &d->m_lz_code_buf[TDEFL_LZ_FLUSH_MIN_CODE_BYTES - 1]) &&
+                ((lz.m_pLZ_code_buf > &d->m_lz_code_buf[TDEFL_LZ_CODE_BUF_SIZE - 8]) ||
+                 ((d->m_total_lz_bytes > 31 * 1024) && (((((mz_uint)(lz.m_pLZ_code_buf - d->m_lz_code_buf) * 115) >> 7) >= d->m_total_lz_bytes) || (flags & TDEFL_FORCE_ALL_RAW_BLOCKS)))))
             {
                 int n;
+                dict_size = MZ_MIN(dict_size, (mz_uint)TDEFL_LZ_DICT_SIZE);
+                d->m_lookahead_pos = lookahead_pos;
+                d->m_lookahead_size = lookahead_size;
+                d->m_dict_size = dict_size;
                 d->m_pSrc = pSrc;
                 d->m_src_buf_left = src_buf_left;
+                d->m_pLZ_code_buf = lz.m_pLZ_code_buf;
+                d->m_pLZ_flags = lz.m_pLZ_flags;
+                d->m_num_flags_left = lz.m_num_flags_left;
+                d->m_saved_match_len = saved_match_len;
+                d->m_saved_match_dist = saved_match_dist;
+                d->m_saved_lit = saved_lit;
                 if ((n = tdefl_flush_block(d, 0)) != 0)
                     return (n < 0) ? MZ_FALSE : MZ_TRUE;
+                lz.m_pLZ_code_buf = d->m_pLZ_code_buf;
+                lz.m_pLZ_flags = d->m_pLZ_flags;
+                lz.m_num_flags_left = d->m_num_flags_left;
             }
         }
 
+        d->m_lookahead_pos = lookahead_pos;
+        d->m_lookahead_size = lookahead_size;
+        d->m_dict_size = MZ_MIN(dict_size, (mz_uint)TDEFL_LZ_DICT_SIZE);
+        d->m_pLZ_code_buf = lz.m_pLZ_code_buf;
+        d->m_pLZ_flags = lz.m_pLZ_flags;
+        d->m_num_flags_left = lz.m_num_flags_left;
         d->m_pSrc = pSrc;
         d->m_src_buf_left = src_buf_left;
+        d->m_saved_match_len = saved_match_len;
+        d->m_saved_match_dist = saved_match_dist;
+        d->m_saved_lit = saved_lit;
         return MZ_TRUE;
+    }
+
+    /* Task miniz-0045: the loop reads its flags only in four tests, all on TDEFL_RLE_MATCHES,
+       TDEFL_FORCE_ALL_RAW_BLOCKS, TDEFL_FILTER_MATCHES or greedy parsing. When none of them is set (lazy parsing,
+       levels 4 to 9 of mz_deflate), every one of those tests is false, and the body is compiled with flags 0 and
+       greedy_parsing 0: the tests disappear from the choice made at each position, and the values they read no
+       longer take registers in the loop. When, as well, both budgets of m_max_probes are 3 or more (they are set by
+       tdefl_init only), tdefl_find_match is told so by long_budget and skips its test of the budget. Otherwise the
+       body runs as before, with the compressor's own flags. Same tests' outcomes, same choices, same symbols. */
+    static mz_bool tdefl_compress_normal(tdefl_compressor *d)
+    {
+        if ((!d->m_greedy_parsing) && (!(d->m_flags & (TDEFL_RLE_MATCHES | TDEFL_FORCE_ALL_RAW_BLOCKS | TDEFL_FILTER_MATCHES))) &&
+            (d->m_max_probes[0] > 2) && (d->m_max_probes[1] > 2))
+            return tdefl_compress_normal_body(d, 0, 0, 1);
+        return tdefl_compress_normal_body(d, d->m_flags, d->m_greedy_parsing, 0);
     }
 
     static tdefl_status tdefl_flush_output_buffer(tdefl_compressor *d)
