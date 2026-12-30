@@ -140,11 +140,12 @@ extern "C"
 /* The slow path is only executed at the very end of the input buffer. */
 /* v1.16: The original macro handled the case at the very end of the passed-in input buffer, but we also need to handle the case where the user passes in 1+zillion bytes */
 /* following the deflate data and our non-conservative read-ahead path won't kick in here on this code. This is much trickier. */
-#define TINFL_HUFF_DECODE(state_index, sym, pLookUp, pTree)                                                                         \
+/* TINFL_HUFF_DECODE_LEN() also gives the length of the code it read, in code_len: 0 where the tree assigns these bits to no symbol. */
+#define TINFL_HUFF_DECODE_LEN(state_index, sym, code_len, pLookUp, pTree)                                                           \
     do                                                                                                                              \
     {                                                                                                                               \
         int temp;                                                                                                                   \
-        mz_uint code_len, c;                                                                                                        \
+        mz_uint c;                                                                                                                  \
         if (num_bits < 15)                                                                                                          \
         {                                                                                                                           \
             if ((pIn_buf_end - pIn_buf_cur) < 2)                                                                                    \
@@ -172,6 +173,14 @@ extern "C"
         bit_buf >>= code_len;                                                                                                       \
         num_bits -= code_len;                                                                                                       \
     }                                                                                                                               \
+    MZ_MACRO_END
+
+#define TINFL_HUFF_DECODE(state_index, sym, pLookUp, pTree)                     \
+    do                                                                          \
+    {                                                                           \
+        mz_uint code_len;                                                       \
+        TINFL_HUFF_DECODE_LEN(state_index, sym, code_len, pLookUp, pTree);      \
+    }                                                                           \
     MZ_MACRO_END
 
 /* With a 64-bit bit buffer, one turn of tinfl_decompress's fast loop reads up to 12 bytes of input without looking at
@@ -515,7 +524,14 @@ extern "C"
                     {
                         if (((pIn_buf_end - pIn_buf_cur) < TINFL_FAST_IN_BYTES) || ((pOut_buf_end - pOut_buf_cur) < 2))
                         {
-                            TINFL_HUFF_DECODE(23, counter, r->m_look_up[0], r->m_tree_0);
+                            mz_uint code_len;
+                            TINFL_HUFF_DECODE_LEN(23, counter, code_len, r->m_look_up[0], r->m_tree_0);
+                            if (code_len == 0)
+                            {
+                                /* No symbol has this code: refused here as in the fast path below. Taken for a
+                                   literal 0 of no bits, it would be read again without end. */
+                                TINFL_CR_RETURN_FOREVER(55, TINFL_STATUS_FAILED);
+                            }
                             if (counter >= 256)
                                 break;
                             while (pOut_buf_cur >= pOut_buf_end)
