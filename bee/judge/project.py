@@ -7,7 +7,7 @@ the correctness rule (outputs identical to the base, round trip through the host
 It is read from the PR's BASE, never from the PR. It sees the container's outputs only through reading.Outputs, runs
 nothing the container produced, and trusts only the base (A) and the host's zlib. The input functions are those of
 miniz-0031's isolated judge (version 2), unchanged: same seed, same inputs, same checks, same counts
-(bee/judge/test_judge.py checks it).
+(bee/judge/test_judge.py checks it), with the streams of flux_creux() after them.
 
 The plugin contract (judge-v5, docs/common-judge.md of Bee-ruche/hive; English since judge-v4, ruche-0148, miniz-0050): Project, NAME, PACKAGES, REQUIRED_SOURCES, TOOLING,
 BASE_HEADERS, BUILD, ALLOWED, SIDES, METRICS (directions higher and lower), METHOD, verify() and fixed(). The metric
@@ -149,6 +149,15 @@ def flux_zlib(rng, originaux):
     return [(f"z{i:03d}", z, taille, d) for i, (z, taille, d) in enumerate(flux)]
 
 
+def flux_creux():
+    """zlib streams whose dynamic block declares an empty tree of literals, so every code read has length 0, with 2 to 24
+    bytes after its header; the same at each judgement. The branch refuses each one, however its input is cut, since
+    tinfl_decompress refuses such a code in its byte-at-a-time decoding too; a decoder that takes it for a literal of
+    no bits gives bytes that are in no stream, without end."""
+    return [(f"v{suite:02x}{n:02d}", bytes([0x78, 0x01, 0x04, 0, 0, 0]) + bytes([suite]) * n, 1000, None)
+            for suite in (0x00, 0x5A, 0xFF) for n in range(2, 25)]
+
+
 def historique_du_corpus(outillage):
     """Checks that the git objects of the commit COMMIT_CORPUS are readable in the base's copy (outillage).
 
@@ -217,7 +226,7 @@ class Project:
         aleatoires = entrees_aleatoires(rng, corpus)
         fichiers = corpus + aleatoires
         flux = flux_zlib(rng, [f for f in aleatoires if len(f[1]) <= 2_000_000] + corpus[::max(1, len(corpus) // 12)])
-        return self.entrees(fichiers, flux)
+        return self.entrees(fichiers, flux + flux_creux())
 
     def repetition(self, rng, corpus):
         perturbes = perturb(rng, corpus)

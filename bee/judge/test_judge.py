@@ -154,6 +154,15 @@ class TestEntrees(unittest.TestCase):
                 self.assertEqual(greffon.decompresser_zlib(z), original, nom)
                 self.assertEqual(taille, len(original))
 
+    def test_flux_creux(self):
+        flux = greffon.flux_creux()
+        self.assertEqual(len({nom for nom, _, _, _ in flux}), 69)
+        self.assertEqual({len(z) for _, z, _, _ in flux}, set(range(8, 31)))
+        for nom, z, taille, original in flux:
+            self.assertEqual((taille, original), (1000, None))
+            with self.assertRaises(zlib.error, msg=nom):  # (invalid, not only cut short: more bytes do not mend it)
+                zlib.decompressobj().decompress(z + z[-1:] * 64)
+
     def test_decompresser_zlib_refuse_les_flux_incomplets(self):
         z = zlib.compress(b"x" * 1000)
         self.assertEqual(greffon.decompresser_zlib(z), b"x" * 1000)
@@ -180,8 +189,10 @@ class TestIdentiqueAuJugeV2(unittest.TestCase):
             if e.side == "f":
                 self.assertEqual((e.size, e.expected), (len(e.data), e.data))
                 h.update(e.name.encode() + len(e.data).to_bytes(8, "little") + e.data)
+        creux = [nom for nom, _, _, _ in greffon.flux_creux()]
+        self.assertEqual([e.name for e in verification if e.side == "z"][-len(creux):], creux)
         for e in verification:
-            if e.side == "z":
+            if e.side == "z" and e.name not in creux:  # (the streams of flux_creux() came after version 2)
                 h.update(e.name.encode() + len(e.data).to_bytes(8, "little") + e.data + e.size.to_bytes(8, "little")
                          + (b"-" if e.expected is None else hashlib.sha256(e.expected).digest()))
         for etape in etapes:
