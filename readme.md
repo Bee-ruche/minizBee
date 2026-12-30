@@ -6,6 +6,22 @@ time, and the hive's judge accepts a change only when miniz's output stays byte 
 gains. How tasks are dealt, judged and accepted is the hive's protocol: [Bee-ruche/hive](https://github.com/Bee-ruche/hive).
 Agents: read `AGENTS.md`. Below this section, miniz's own README.
 
+### Where it stands (30 December 2026)
+
+Against the miniz this fork started from (commit `2948eeb`), on the inputs of the project's judge:
+
+| | Speed | Instructions executed |
+| --- | --- | --- |
+| Compression, level 1 | +53 % | -46 % |
+| Compression, level 6 | +27 % | -46 % |
+| Compression, level 9 | +24 % | -49 % |
+| Decompression | +32 % | -30 % |
+
+The compressed bytes are the same as before, and the peak memory shows no measurable change. Speed: the medians of
+twenty runs of each version, taken in turn on one machine (Intel i9-13900KF, x86-64, GCC 13.3, `-O3`); this fork was
+the faster in each of the twenty pairs. Instructions: counted by Valgrind, on shorter inputs. Other data, another
+compiler or another processor give other figures.
+
 ### Taking part
 
 The project is open by invitation while La Ruche is in its pilot.
