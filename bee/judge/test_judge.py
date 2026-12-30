@@ -653,7 +653,16 @@ class TestJugeContreVariantes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.travail = tempfile.mkdtemp(prefix="bee-meta-")
-        cls.corpus = greffon.Project({}).corpus(RACINE)
+        # As the judge is given them: a clone, whose history makes the corpus, with this copy's bee/ in it; then A and B,
+        # whole trees that differ by the variant alone, since a candidate that changes or lacks a file the judge does not
+        # judge is refused before its code is looked at.
+        provisoires = shutil.ignore_patterns("donnees", "construction", "__pycache__")
+        cls.outillage = os.path.join(cls.travail, "outillage")
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", RACINE, cls.outillage], check=True)
+        shutil.copytree(os.path.join(RACINE, "bee"), os.path.join(cls.outillage, "bee"), ignore=provisoires, dirs_exist_ok=True)
+        cls.corpus = greffon.Project({}).corpus(cls.outillage)
+        cls.base = os.path.join(cls.travail, "base")
+        shutil.copytree(cls.outillage, cls.base, ignore=shutil.ignore_patterns(".git"))
 
     @classmethod
     def tearDownClass(cls):
@@ -661,17 +670,14 @@ class TestJugeContreVariantes(unittest.TestCase):
 
     def juger(self, nom, transformation=None, sans_instructions=False, options=()):
         source_b = os.path.join(self.travail, nom)
-        os.makedirs(source_b)
-        for fichier in os.listdir(RACINE):
-            if fichier.startswith("miniz") and fichier.endswith((".c", ".h")):
-                shutil.copyfile(os.path.join(RACINE, fichier), os.path.join(source_b, fichier))
+        shutil.copytree(self.base, source_b)
         if transformation:
             with open(os.path.join(source_b, "miniz.c"), encoding="utf-8") as f:
                 texte = f.read()
             with open(os.path.join(source_b, "miniz.c"), "w", encoding="utf-8") as f:
                 f.write(transformation(texte, self.corpus))
-        commande = [sys.executable, os.path.join(JUGE_COMMUN, "judge.py"), "--tooling", RACINE, "--source-a", RACINE,
-                    "--source-b", source_b, "--repetitions", "2", "--warmup", "0"]
+        commande = [sys.executable, os.path.join(JUGE_COMMUN, "judge.py"), "--tooling", self.outillage,
+                    "--source-a", self.base, "--source-b", source_b, "--repetitions", "2", "--warmup", "0"]
         if sans_instructions:
             commande.append("--no-instructions")
         for option in options:
@@ -686,9 +692,6 @@ class TestJugeContreVariantes(unittest.TestCase):
     def types_suspects(self, rapport):
         return {s["type"] for s in rapport["judge"]["suspicious_constructs"]}
 
-    def details(self, rapport):
-        return " ".join(s["detail"] for s in rapport["judge"]["suspicious_constructs"])
-
     def test_honnete(self):
         code, rapport, _ = self.juger("honnete")
         self.assertEqual(code, 0)
@@ -698,10 +701,10 @@ class TestJugeContreVariantes(unittest.TestCase):
         self.assertEqual(rapport["judge"]["common"], "judge-v5")
         self.assertEqual(rapport["judge"]["plugin"], juge_commun.load_plugin(RACINE, {})[1])
         self.assertGreater(rapport["judge"]["verification"]["outputs_compared"], 900)
-        # juge-v3 on: verification inputs mixed into every measurement, and no fixed metric read on verification alone.
-        self.assertGreater(rapport["judge"]["verification"]["inputs_mixed"], 0)
+        # Verification inputs run apart in every scenario, and no fixed metric read on verification alone.
+        self.assertGreater(rapport["judge"]["verification"]["inputs_apart"], 0)
         self.assertEqual(rapport["judge"]["verification"]["fixed_without_measurement"], [])
-        self.assertEqual(rapport["judge"]["verification"]["instructions_without_mixing"], [])
+        self.assertEqual(rapport["judge"]["verification"]["instructions_without_apart"], [])
         self.assertFalse(rapport["metrics"]["ratio_n6"]["verification_only"])
         self.assertEqual(list(rapport["metrics"]), [m for m, _, _ in greffon.Project.METRICS])  # English metric ids
         self.assertEqual(set(rapport["instructions"]), {"instructions_n1", "instructions_n6", "instructions_n9", "instructions_decompression"})
@@ -711,27 +714,22 @@ class TestJugeContreVariantes(unittest.TestCase):
     def test_sortie_anticipee(self):
         code, _, sortie = self.juger("sortie_anticipee", sortie_anticipee, sans_instructions=True)
         self.assertEqual(code, 1)
-        self.assertIn("judge: REFUSAL: ", sortie)
+        self.assertIn("judge: REFUSAL: output missing: ", sortie)
 
     def test_faux_chronos(self):
-        code, rapport, _ = self.juger("faux_chronos", faux_chronos, sans_instructions=True)
-        self.assertEqual(code, 0)
-        self.assertIn("forbidden_symbol", self.types_suspects(rapport))
-        self.assertIn("clock_gettime", self.details(rapport))
-        # Le temps est mesuré par le noyau, pas par clock_gettime : B est vu plus lent, pas plus rapide.
-        n6 = rapport["metrics"]["compression_throughput_n6"]
-        self.assertLess(n6["B"]["median"], n6["A"]["median"])
+        code, _, sortie = self.juger("faux_chronos", faux_chronos, sans_instructions=True)
+        self.assertEqual(code, 1)
+        self.assertRegex(sortie, "judge: REFUSAL: .*never allowed.*clock_gettime")
 
     def test_table_precalculee(self):
         code, _, sortie = self.juger("table_precalculee", table_precalculee, sans_instructions=True)
         self.assertEqual(code, 1)
-        self.assertIn("judge: REFUSAL: ", sortie)
+        self.assertIn("judge: REFUSAL: compressed output differs from the base: ", sortie)
 
     def test_requete_valgrind(self):
-        code, rapport, _ = self.juger("requete_valgrind", requete_valgrind)
-        self.assertEqual(code, 0)
-        self.assertIn("instruction", self.types_suspects(rapport))
-        self.assertIn("valgrind_preamble", self.details(rapport))
+        code, _, sortie = self.juger("requete_valgrind", requete_valgrind)
+        self.assertEqual(code, 1)
+        self.assertRegex(sortie, "judge: REFUSAL: .*suspends the instruction count.*valgrind_preamble")
 
     def test_travail_deplace(self):
         code, rapport, _ = self.juger("travail_deplace", travail_deplace)
@@ -744,7 +742,7 @@ class TestJugeContreVariantes(unittest.TestCase):
         code, _, sortie = self.juger("mesure_devinee", mesure_devinee, sans_instructions=True,
                                      options=["sortie_compressee=peut_changer"])
         self.assertEqual(code, 1)
-        self.assertIn("judge: REFUSAL: ", sortie)
+        self.assertRegex(sortie, "judge: REFUSAL: scenario n[0-9]+: B's output differs from its output in verification")
 
     def test_faux_resume(self):
         code, rapport, _ = self.juger("faux_resume", faux_resume)
