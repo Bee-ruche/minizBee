@@ -57,8 +57,15 @@ and 11 % of level 6.
 - One function, and one idea of change, per task: the title names both.
 - Level 1, on 31 December 2026: miniz-0045 compiled tdefl_compress_normal's loop a second time for lazy parsing (levels
   4 to 9), with its flags known, and level 1 still runs the general one, which keeps a held match greedy parsing never
-  has. The same idea for greedy parsing was miniz-0059: accepted, 10.6 % fewer instructions and 9 % faster at level 1. Next
-  is the insertion of a match's bytes (miniz-0060).
+  has. The same idea for greedy parsing was miniz-0059: accepted, 10.6 % fewer instructions and 9 % faster at level 1.
+- No task on the insertion of a match's bytes (TDEFL_INSERT_BYTE) that only rewrites its loop. It is 26 % of level 1's
+  instructions, and not where its time goes: miniz-0060 (the copy apart, four positions a turn) took 3.1 % fewer
+  instructions and was 3.6 % slower beyond the noise, and is closed. Measured beside it with bee/bench/ab.py, ten pairs:
+  two positions a turn whose hashes do not wait for each other, 1.3 % slower, within the noise; no branch for an odd
+  count, 5.3 % slower beyond it. callgrind's simulated branch misses (--branch-sim=yes) put a quarter of level 1's on
+  this loop: a real processor predicts them better, so they are no lead by themselves.
+- An idea at level 1 is measured with the stopwatch (bee/bench/ab.py) before it becomes a task: since miniz-0059 fewer
+  instructions there have not meant less time.
 - Compression lives in `miniz_tdef.c`, decompression in `miniz_tinfl.c`, adler32 and the zlib interface in
   `miniz.c`: tasks on two of these files can be held at once, two tasks on one file only one after the other.
 - Decompression, on 21 November 2026: `tinfl_decompress` is one function and nearly all of the scenario, and its
