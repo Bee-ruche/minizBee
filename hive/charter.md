@@ -56,7 +56,12 @@ tdefl_find_match_first, tdefl_find_match_long_far):
   founder's word, after 28 deals and no acceptance (13 refusals as not proven, 5 as requirement not met, 10 deals
   that ran out). It is cut again as two probes, each one change of structure named in its title (the loop over
   literals, the copy of a match met in that loop), with the same goal and its proof; they alone are excepted from the
-  rule above. A further decompression task waits for their answers.
+  rule above.
+- Decompression, on 31 December 2026: the two probes are closed, their idea answered by the stopwatch. Three correct
+  tries removed 3 to 6 % of the instructions (miniz-0058: 3.1 % and 6.4 %; miniz-0057: 4.9 %) and the throughput moved
+  by +0.1, -0.9 and +0.1 %: fewer instructions no longer make this function faster here. (The hive counts such a try as
+  not proven, never as a probe's answer, so that it would have dealt them again without end.) No decompression task
+  until something other than an instruction count, measured first, says where its time goes.
 
 ## Never
 
