@@ -39,7 +39,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # Paths of the work tree that the command can read but neither change nor create. Of bee/, its tracked tooling: its
 # build and result folders stay writable (construction/, corpus/donnees/, the fuzzing's outputs, new folders of resultats/).
 guarded=(.git .github .claude .mcp.json AGENTS.md CLAUDE.md bee/sandbox hive manifests manifestes tests examples
-  .gitignore .gitattributes bee/Makefile bee/README.md bee/.gitignore bee/bench bee/ci bee/commun bee/judge bee/tests
+  .gitignore .gitattributes bee/Makefile bee/README.md bee/.gitignore bee/bench bee/check bee/ci bee/commun bee/judge bee/tests
   bee/corpus/SHA256SUMS bee/corpus/generer.py bee/fuzz/fuzz_compression.c bee/fuzz/fuzz_inflate.c bee/fuzz/graines.py
   bee/fuzz/lancer.sh bee/fuzz/pilote_aleatoire.c bee/fuzz/ubsan-exclusions.txt bee/resultats/miniz-0003
   bee/resultats/miniz-0034)

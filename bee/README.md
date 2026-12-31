@@ -44,7 +44,7 @@ The code of the project and of its contributions runs **only** in a sandbox: eve
 ```bash
 docker build -t bee-miniz bee/sandbox    # with network; a worker: only right after `hive start` printed `STARTED`, before any project code ran since; anyone else: from a fresh clone
 ro=(.git .github AGENTS.md CLAUDE.md bee/sandbox hive manifests manifestes tests examples .gitignore
-  bee/Makefile bee/README.md bee/.gitignore bee/bench bee/ci bee/commun bee/judge bee/tests
+  bee/Makefile bee/README.md bee/.gitignore bee/bench bee/check bee/ci bee/commun bee/judge bee/tests
   bee/corpus/SHA256SUMS bee/corpus/generer.py bee/fuzz/fuzz_compression.c bee/fuzz/fuzz_inflate.c bee/fuzz/graines.py
   bee/fuzz/lancer.sh bee/fuzz/pilote_aleatoire.c bee/fuzz/ubsan-exclusions.txt bee/resultats/miniz-0003
   bee/resultats/miniz-0034)   # read-only inside (bee/README.md, "What the sandbox guarantees")
@@ -129,6 +129,7 @@ Total: 61 files, 12,021,783 bytes. Changing the corpus or its sums (`--mettre-a-
 
 ```bash
 bee/tests/lancer.sh                          # everything, fingerprints included
+bee/check/suspects.sh                        # what the judge would flag in the compiled code (the last step of the line above)
 bee/tests/lancer.sh --sans-empreintes        # task with "compressed_output: may_change" only
 bee/tests/lancer.sh --regenerer-empreintes   # reserved: rewrites bee/tests/empreintes-reference.txt
 bee/tests/lancer.sh --sanitiseurs            # the same under ASan + UBSan (≈ 20 s)
@@ -365,6 +366,7 @@ bee/
 ├── .gitignore              everything produced (corpus, builds, fuzzing outputs)
 ├── commun/                 SHA-256, corpus loading, miniz_export.h
 ├── corpus/                 generer.py, SHA256SUMS (the data goes in corpus/donnees/, not versioned)
+├── check/                  suspects.sh, suspects.py, analysis.py (the hive's: what the judge would flag in the compiled code)
 ├── tests/                  differentiel.c, api.c, lancer.sh, empreintes-reference.txt
 ├── fuzz/                   fuzz_inflate.c, fuzz_compression.c, pilote_aleatoire.c, graines.py, lancer.sh, ubsan-exclusions.txt
 ├── bench/                  banc.c, ab.py, test_ab.py, profil.py, test_profil.py
