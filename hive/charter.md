@@ -44,6 +44,11 @@ at level 9), the same way: the shares are the same within two points (n1: tdefl_
 million, tdefl_find_match 18 %; n6: 26 % of 202.2 million, then the three searches at 16 to 18 % each; n9: the first
 search 21.5 % of 267.6 million, then the two others and tdefl_compress_normal_body at 19 to 20 % each).
 
+And after miniz-0059 (the hive's branch at ff6885d, 31 December 2026): level 1 is at 96.2 million instructions, 52 % of
+them tdefl_compress_normal_body, 14 % tdefl_find_match, 9 % tdefl_compress_lz_codes, 6.5 % tdefl_record_match; the other
+levels did not move. Line by line, the insertion of a match's bytes (TDEFL_INSERT_BYTE and its loop) is 26 % of level 1
+and 11 % of level 6.
+
 ## Directions
 
 - A function that takes less than 4 % of a scenario cannot give 2 % on it: no task on it for that scenario.
@@ -52,7 +57,8 @@ search 21.5 % of 267.6 million, then the two others and tdefl_compress_normal_bo
 - One function, and one idea of change, per task: the title names both.
 - Level 1, on 31 December 2026: miniz-0045 compiled tdefl_compress_normal's loop a second time for lazy parsing (levels
   4 to 9), with its flags known, and level 1 still runs the general one, which keeps a held match greedy parsing never
-  has. The same idea for greedy parsing is miniz-0059.
+  has. The same idea for greedy parsing was miniz-0059: accepted, 10.6 % fewer instructions and 9 % faster at level 1. Next
+  is the insertion of a match's bytes (miniz-0060).
 - Compression lives in `miniz_tdef.c`, decompression in `miniz_tinfl.c`, adler32 and the zlib interface in
   `miniz.c`: tasks on two of these files can be held at once, two tasks on one file only one after the other.
 - Decompression, on 21 November 2026: `tinfl_decompress` is one function and nearly all of the scenario, and its
