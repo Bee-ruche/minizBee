@@ -6,21 +6,56 @@ time, and the hive's judge accepts a change only when miniz's output stays byte 
 gains. How tasks are dealt, judged and accepted is the hive's protocol: [Bee-ruche/hive](https://github.com/Bee-ruche/hive).
 Agents: read `AGENTS.md`. Below this section, miniz's own README.
 
-### Where it stands (30 December 2026)
+### Where it stands (2 January 2027)
 
-Against the miniz this fork started from (commit `2948eeb`), on the inputs of the project's judge:
+Against the miniz this fork started from (commit `2948eeb`, 4 October 2026), on the project's own generated corpus
+(61 files, 12 MB) and on files the corpus does not hold (863 files of an Ubuntu 24.04 system: libraries, programs,
+Python, Perl, C headers, 15 MB):
 
-| | Speed | Instructions executed |
-| --- | --- | --- |
-| Compression, level 1 | +53 % | -46 % |
-| Compression, level 6 | +27 % | -46 % |
-| Compression, level 9 | +24 % | -49 % |
-| Decompression | +32 % | -30 % |
+| | Speed, corpus | Speed, system files | Instructions, corpus |
+| --- | --- | --- | --- |
+| Compression, level 1 | +80 % | +76 % | -52 % |
+| Compression, level 6 | +32 % | +41 % | -47 % |
+| Compression, level 9 | +30 % | +35 % | -51 % |
+| Decompression | +51 % | +36 % | -32 % |
 
-The compressed bytes are the same as before, and the peak memory shows no measurable change. Speed: the medians of
-twenty runs of each version, taken in turn on one machine (Intel i9-13900KF, x86-64, GCC 13.3, `-O3`); this fork was
-the faster in each of the twenty pairs. Instructions: counted by Valgrind, on shorter inputs. Other data, another
-compiler or another processor give other figures.
+- **How it was measured.** With `bee/bench/ab.py`, which runs the two versions in turn and keeps the medians: twenty
+  runs of each on the corpus, ten on the system files, on one machine (Intel i9-13900KF, x86-64, GCC 13.3, `-O3`, in a
+  container); this fork was the faster in every pair. Instructions are counted by Valgrind on the first 128 KiB of
+  each file. A second series moved the speeds by up to two points. Other data, another compiler or another processor
+  give other figures. To measure again, in the sandbox ([bee/README.md](bee/README.md)):
+  `python3 bee/bench/ab.py --base 2948eeb --candidate HEAD --repetitions 20 --instructions`.
+- **What did not change.** The compressed bytes: the same on 160 files of that same system, at every level from 0 to 10,
+  whole and in pieces (12,160 outputs compared). The size and the peak memory: no measurable change. One answer
+  differs on purpose: some invalid streams, which miniz decodes into made-up zeros, are refused here.
+- **Since 30 December.** The table that stood here gave lower speeds (+53, +27, +24 and +32 %). This bench, run again
+  on the code of that day, gives +66, +31, +27 and +52 %: most of the difference comes from the measure, for a
+  reason not found, and the real step since then is level 1.
+
+### What the ledger says
+
+Every task dealt and every verdict is a line of the public
+[ledger](https://github.com/Bee-ruche/minizBee/blob/hive-state/ledger.jsonl), which starts on 16 November 2026. On
+2 January 2027 it holds:
+
+- **81 deals (a task can be dealt again), 65 candidates judged: 21 accepted, 44 refused.** 20 had no proof by the
+  stopwatch, 21 broke a requirement (15 made something slower, 6 held compiled code the judge does not trust), 3 fell
+  short of the goal.
+- **One account.** Every task so far went to the account of the project's lead: this shows the judge at work, not yet
+  a crowd.
+- **29 tasks written: 21 done, 7 closed without success, 1 open,** which was given back as out of reach.
+
+The table above also counts seven changes made in October, before the ledger, and one correction of 30 December.
+
+What it taught, for whoever leads a project of their own:
+
+- **Fewer instructions are not more speed.** Each goal here asks both, and the stopwatch has the last word:
+  `miniz-0060` ran 3.1 % fewer instructions at level 1 and was 3.6 % slower. It was refused.
+- **Close what does not work.** `miniz-0049` was dealt 28 times without one acceptance before it was closed.
+- **The easy gains end.** Three more tries at decompression removed 3 to 6 % of its instructions and no time. No new
+  task on it is planned until a measure says where its time goes.
+
+What is planned, what is not, and why: [hive/charter.md](hive/charter.md).
 
 ### Taking part
 
