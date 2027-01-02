@@ -49,6 +49,14 @@ them tdefl_compress_normal_body, 14 % tdefl_find_match, 9 % tdefl_compress_lz_co
 levels did not move. Line by line, the insertion of a match's bytes (TDEFL_INSERT_BYTE and its loop) is 26 % of level 1
 and 11 % of level 6.
 
+Measured once more on 2 January 2027, on the hive's branch at cf5df21 (miniz-0060 refused, no change of the code since
+ff6885d): the corpus gives the shares above. On 863 files of an Ubuntu 24.04 system (15 MB, the first 20000 bytes of each),
+which the corpus does not hold: n1: tdefl_compress_normal_body 40 %, outside miniz 22 %, tdefl_find_match 9 %,
+tdefl_compress_lz_codes 8.5 %, tdefl_record_match 6 %; n6: tdefl_compress_normal_body 25 %, tdefl_find_match_long 22 %,
+tdefl_find_match_first 18 %, outside miniz 12 %; n9: tdefl_find_match_long 33 %, tdefl_find_match_first 25 %,
+tdefl_compress_normal_body 17 %; decompression: tinfl_decompress 96 %. What is outside miniz weighs more there because
+the files are short: it is a cost per file, about the same for each.
+
 ## Directions
 
 - A function that takes less than 4 % of a scenario cannot give 2 % on it: no task on it for that scenario.
@@ -66,6 +74,9 @@ and 11 % of level 6.
   this loop: a real processor predicts them better, so they are no lead by themselves.
 - An idea at level 1 is measured with the stopwatch (bee/bench/ab.py) before it becomes a task: since miniz-0059 fewer
   instructions there have not meant less time.
+- miniz-0056, on 2 January 2027: the current judge, on measuring it again, found level 6 slower beyond the noise by its
+  sign test, with a median 0.07 % lower. Twenty pairs of bee/bench/ab.py (3643c21 against df1cb18, in two series of ten)
+  do not show it: level 6 wins 14 pairs of 20, medians +0.1 %. No task to win it back.
 - Compression lives in `miniz_tdef.c`, decompression in `miniz_tinfl.c`, adler32 and the zlib interface in
   `miniz.c`: tasks on two of these files can be held at once, two tasks on one file only one after the other.
 - Decompression, on 21 November 2026: `tinfl_decompress` is one function and nearly all of the scenario, and its
