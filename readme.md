@@ -25,7 +25,7 @@ Python, Perl, C headers, 15 MB):
   each file. A second series moved the speeds by up to two points. Other data, another compiler or another processor
   give other figures. To measure again, in the sandbox ([bee/README.md](bee/README.md)):
   `python3 bee/bench/ab.py --base 2948eeb --candidate HEAD --repetitions 20 --instructions`.
-- **What did not change.** The compressed bytes: the same on 160 of those system files, at every level from 0 to 10,
+- **What did not change.** The compressed bytes: the same on 160 files of that same system, at every level from 0 to 10,
   whole and in pieces (12,160 outputs compared). The size and the peak memory: no measurable change. One answer
   differs on purpose: some invalid streams, which miniz decodes into made-up zeros, are refused here.
 - **Since 30 December.** The table that stood here gave lower speeds (+53, +27, +24 and +32 %). This bench, run again
@@ -38,7 +38,7 @@ Every task dealt and every verdict is a line of the public
 [ledger](https://github.com/Bee-ruche/minizBee/blob/hive-state/ledger.jsonl), which starts on 16 November 2026. On
 2 January 2027 it holds:
 
-- **81 tasks dealt, 65 candidates judged: 21 accepted, 44 refused.** Of the refusals, 20 had no proof by the
+- **81 deals (a task can be dealt again), 65 candidates judged: 21 accepted, 44 refused.** 20 had no proof by the
   stopwatch, 21 broke a requirement (15 made something slower, 6 held compiled code the judge does not trust), 3 fell
   short of the goal.
 - **One account.** Every task so far went to the account of the project's lead: this shows the judge at work, not yet
